@@ -16,7 +16,7 @@ pub fn run(args: &UninstallArgs, state: &mut State, tools: &[Tool]) -> anyhow::R
     let total = args.tools.len();
     for (i, id) in args.tools.iter().enumerate() {
         if total > 1 {
-            eprintln!("─── [{}/{total}] {} ───", i + 1, id);
+            output::print_item_header(i + 1, total, id);
         }
         uninstall_one(id, state, tools);
     }
@@ -32,7 +32,7 @@ fn uninstall_one(id: &str, state: &mut State, tools: &[Tool]) {
 fn uninstall_one_inner(id: &str, state: &mut State, tools: &[Tool]) -> anyhow::Result<()> {
     if !state.is_installed(id) {
         // Check if it's a known tool
-        let known = tools.iter().any(|t| &t.id == id);
+        let known = tools.iter().any(|t| t.id == id);
         if !known {
             output::print_unknown_tool(id);
         } else {
@@ -71,7 +71,7 @@ fn uninstall_one_inner(id: &str, state: &mut State, tools: &[Tool]) -> anyhow::R
     let shell = Shell::detect();
     let had_shell_hook = tools
         .iter()
-        .any(|t| &t.id == id && t.shell_completions.is_some());
+        .any(|t| t.id == id && t.shell_completions.is_some());
     if shell != Shell::Unknown {
         let _ = shell_mod::remove_section(shell, id);
     }

@@ -62,15 +62,17 @@ pub fn run(args: &InstallArgs, state: &mut State, tools: &[Tool]) -> anyhow::Res
 
     let variant_arg = args.variant.as_deref();
     let total = args.tools.len();
+    let mut tally = Tally::start();
     for (i, tool_name) in args.tools.iter().enumerate() {
         if total > 1 {
-            eprintln!("─── [{}/{total}] {} ───", i + 1, tool_name);
+            output::print_item_header(i + 1, total, tool_name);
         }
         if !validate::is_valid_tool_id(tool_name) {
             output::print_error(&format!("invalid tool name '{tool_name}'"));
+            tally.failed += 1;
             continue;
         }
-        if let Err(e) = install_tool(
+        let result = install_tool(
             tool_name,
             version_arg,
             force,
@@ -78,11 +80,70 @@ pub fn run(args: &InstallArgs, state: &mut State, tools: &[Tool]) -> anyhow::Res
             variant_arg,
             state,
             tools,
-        ) {
-            eprintln!("  Error installing {tool_name}: {e:#}");
-        }
+        );
+        tally.record(result, tool_name);
+    }
+    if total > 1 {
+        tally.print();
     }
     Ok(())
+}
+
+/// What an `install_tool` call did, for batch summaries. Hard errors (the
+/// install strategy failing, I/O) still come back as `Err`; these are the
+/// cases `install_tool` reports itself and then returns from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallOutcome {
+    /// The tool was installed or reinstalled and state was updated.
+    Installed,
+    /// Nothing to do: already current, pinned, or already on PATH.
+    Skipped,
+    /// The install was attempted or refused and did not happen: unknown
+    /// tool, no graphical display, brew failure.
+    Failed,
+}
+
+/// Counts for the summary printed after a multi-tool install.
+struct Tally {
+    installed: usize,
+    skipped: usize,
+    failed: usize,
+    start: std::time::Instant,
+}
+
+impl Tally {
+    fn start() -> Self {
+        Self {
+            installed: 0,
+            skipped: 0,
+            failed: 0,
+            start: std::time::Instant::now(),
+        }
+    }
+
+    fn record(&mut self, result: anyhow::Result<InstallOutcome>, id: &str) {
+        match result {
+            Err(e) => {
+                eprintln!("  Error installing {id}: {e:#}");
+                self.failed += 1;
+            }
+            Ok(InstallOutcome::Installed) => self.installed += 1,
+            Ok(InstallOutcome::Skipped) => self.skipped += 1,
+            Ok(InstallOutcome::Failed) => self.failed += 1,
+        }
+    }
+
+    fn print(&self) {
+        use output::Tone;
+        output::print_counts(
+            &[
+                (self.installed, "installed", Tone::Good),
+                (self.skipped, "skipped", Tone::Plain),
+                (self.failed, "failed", Tone::Bad),
+            ],
+            self.start.elapsed().as_millis() as u64,
+        );
+    }
 }
 
 fn install_group(
@@ -109,14 +170,15 @@ fn install_group(
     }
 
     let total = group_tools.len();
-    eprintln!("\nInstalling group '{group_name}' ({total} tools)\n");
+    output::print_section_header(&format!("Installing group '{group_name}' ({total} tools)"));
 
+    let mut tally = Tally::start();
     for (i, t) in group_tools.iter().enumerate() {
-        eprintln!("─── [{}/{total}] {} ───", i + 1, t.name);
-        if let Err(e) = install_tool(t.id.as_str(), None, force, false, None, state, tools) {
-            eprintln!("  Error installing {}: {e:#}", t.id);
-        }
+        output::print_item_header(i + 1, total, &t.name);
+        let result = install_tool(t.id.as_str(), None, force, false, None, state, tools);
+        tally.record(result, &t.id);
     }
+    tally.print();
     Ok(())
 }
 
@@ -145,7 +207,7 @@ pub fn install_tool(
     variant_arg: Option<&str>,
     state: &mut State,
     tools: &[Tool],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<InstallOutcome> {
     let tool = match find_tool(id, tools) {
         Some(t) => t,
         None => {
@@ -153,7 +215,7 @@ pub fn install_tool(
             if let Some(sug) = closest_tool(id, tools) {
                 eprintln!("Did you mean '{sug}'?");
             }
-            return Ok(());
+            return Ok(InstallOutcome::Failed);
         }
     };
 
@@ -163,7 +225,7 @@ pub fn install_tool(
             "{} requires a graphical display (X11 or Wayland), not available in this environment",
             tool.name
         ));
-        return Ok(());
+        return Ok(InstallOutcome::Failed);
     }
 
     let (chosen_variant, strategy) = select_variant(tool, variant_arg, state);
@@ -209,7 +271,7 @@ pub fn install_tool(
             tool.name, tool.id
         );
         eprintln!("  To upgrade anyway: dot install {} --force", tool.id);
-        return Ok(());
+        return Ok(InstallOutcome::Skipped);
     }
 
     // Check for system install conflict. For system_package tools, only warn if
@@ -240,7 +302,7 @@ pub fn install_tool(
                     sys_path.display()
                 );
                 eprintln!("  Use --force to install via dot anyway.");
-                return Ok(());
+                return Ok(InstallOutcome::Skipped);
             }
         }
     }
@@ -254,7 +316,7 @@ pub fn install_tool(
                 // Regenerate shell section in case integration file was lost
                 let _ = write_shell_integration(tool, false);
                 output::print_already_current(&tool.name, &version, &tool.id);
-                return Ok(());
+                return Ok(InstallOutcome::Skipped);
             }
         }
     }
@@ -269,7 +331,7 @@ pub fn install_tool(
             output::print_step(formula, false, "");
             if let Err(e) = brew_install(formula, force) {
                 output::print_error(&format!("brew install failed: {e}"));
-                return Ok(());
+                return Ok(InstallOutcome::Failed);
             }
             used_brew = true;
         }
@@ -347,7 +409,7 @@ pub fn install_tool(
         run_post_commands(post_cmds, &version);
     }
 
-    Ok(())
+    Ok(InstallOutcome::Installed)
 }
 
 pub fn write_shell_integration(tool: &Tool, print_step: bool) -> bool {

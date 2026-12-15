@@ -1,5 +1,6 @@
 use crate::state::State;
 use crate::tool::Tool;
+use crate::ui::format::{self, OutputFormat};
 use crate::ui::output;
 use clap::Args;
 use console::style;
@@ -8,6 +9,9 @@ use console::style;
 pub struct InfoArgs {
     /// Tool ID to show info for
     pub tool: String,
+    /// Output format
+    #[arg(short, long, value_enum, default_value_t = OutputFormat::Table)]
+    pub output: OutputFormat,
 }
 
 pub fn run(args: &InfoArgs, state: &State, tools: &[Tool]) -> anyhow::Result<()> {
@@ -20,6 +24,9 @@ pub fn run(args: &InfoArgs, state: &State, tools: &[Tool]) -> anyhow::Result<()>
 
     let t = match found {
         Some(t) => t,
+        None if !args.output.is_table() => {
+            anyhow::bail!("unknown tool '{query}'");
+        }
         None => {
             output::print_unknown_tool(query);
             // Suggest closest
@@ -29,6 +36,17 @@ pub fn run(args: &InfoArgs, state: &State, tools: &[Tool]) -> anyhow::Result<()>
             return Ok(());
         }
     };
+
+    if !args.output.is_table() {
+        return format::emit_one(
+            args.output,
+            &record(t, state),
+            &[
+                "id", "name", "status", "version", "latest", "outdated", "pinned", "method",
+                "homepage", "groups",
+            ],
+        );
+    }
 
     let colored = output::get_render_mode() == output::RenderMode::Rich;
     let bold_label = |s: &str| -> String {
@@ -140,6 +158,47 @@ pub fn run(args: &InfoArgs, state: &State, tools: &[Tool]) -> anyhow::Result<()>
 
     eprintln!();
     Ok(())
+}
+
+/// Everything `dot info` shows, as one machine-readable record. Installation
+/// details are flattened to top-level keys so TSV can show them as columns.
+fn record(t: &Tool, state: &State) -> serde_json::Value {
+    let entry = state.get_entry(&t.id);
+    // Only look upstream for installed tools, same as the table view. Use the
+    // same lookup as `dot outdated` and `dot list --check`, so system_package
+    // tools compare against the package manager's candidate, not a GitHub tag.
+    let latest = entry.and_then(|_| crate::cmd::outdated::resolve_latest(t, state));
+    let outdated = match (entry, &latest) {
+        (Some(e), Some(l)) => Some(*l != e.version),
+        _ => None,
+    };
+    let binary = entry.map(|_| {
+        dirs::home_dir()
+            .unwrap_or_default()
+            .join(".local/bin")
+            .join(&t.id)
+            .display()
+            .to_string()
+    });
+    serde_json::json!({
+        "id": t.id,
+        "name": t.name,
+        "description": t.description,
+        "homepage": t.homepage,
+        "groups": t.groups.iter().map(|g| g.name()).collect::<Vec<_>>(),
+        "aliases": t.aliases,
+        "status": if entry.is_some() { "installed" } else { "not_installed" },
+        "version": entry.map(|e| e.version.as_str()),
+        "latest": latest,
+        "outdated": outdated,
+        "pinned": entry.is_some_and(|e| e.pinned),
+        "method": entry.map(|e| e.method.as_str()),
+        "variant": entry.and_then(|e| e.variant.as_deref()),
+        "installed_at": entry.and_then(|e| crate::cmd::list::iso_timestamp(&e.installed_at)),
+        "binary": binary,
+        "quick_start": t.quick_start,
+        "resources": t.resources,
+    })
 }
 
 fn closest_tool<'a>(query: &str, tools: &'a [Tool]) -> Option<&'a str> {

@@ -59,6 +59,36 @@ pub fn find_in_path_str(name: &str, path_str: &str) -> Option<String> {
     None
 }
 
+/// Maximum concurrent version checks: enough to hide latency without hammering
+/// the GitHub API (unauthenticated requests are rate limited).
+const MAX_WORKERS: usize = 8;
+
+/// Map `f` over `items` on up to `MAX_WORKERS` threads, returning results in the
+/// original order.
+pub fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<Option<R>>> = Mutex::new((0..items.len()).map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..MAX_WORKERS.min(items.len()) {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                let r = f(item);
+                results.lock().unwrap()[i] = Some(r);
+            });
+        }
+    });
+    results
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.expect("every item is processed"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +150,24 @@ mod tests {
         assert!(
             find_in_path_str("this-binary-does-not-exist-dot-toolbox", "/bin:/usr/bin").is_none()
         );
+    }
+
+    #[test]
+    fn parallel_map_keeps_order_and_runs_concurrently() {
+        let items: Vec<u64> = (0..20).collect();
+        let start = std::time::Instant::now();
+        let out = parallel_map(&items, |n| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            n * 2
+        });
+        assert_eq!(out, (0..20).map(|n| n * 2).collect::<Vec<_>>());
+        // 20 x 100ms sequentially is 2s; with 8 workers it is about 300ms.
+        assert!(start.elapsed() < std::time::Duration::from_millis(1200));
+    }
+
+    #[test]
+    fn parallel_map_handles_empty_input() {
+        let out: Vec<u8> = parallel_map(&Vec::<u8>::new(), |n| *n);
+        assert!(out.is_empty());
     }
 }
