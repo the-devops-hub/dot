@@ -16,7 +16,7 @@ pub fn run(args: &UninstallArgs, state: &mut State, tools: &[Tool]) -> anyhow::R
     let total = args.tools.len();
     for (i, id) in args.tools.iter().enumerate() {
         if total > 1 {
-            eprintln!("─── [{}/{total}] {} ───", i + 1, id);
+            output::print_item_header(i + 1, total, id);
         }
         uninstall_one(id, state, tools);
     }

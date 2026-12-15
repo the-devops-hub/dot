@@ -58,9 +58,20 @@ fn sym_fail() -> &'static str {
 }
 fn sym_arrow() -> &'static str {
     if is_rich() {
-        "→"
+        "➜"
     } else {
         "->"
+    }
+}
+
+/// Separator between items on a summary line. All rich-mode symbols in dot are
+/// chosen to be one cell wide in every terminal (no "ambiguous width" glyphs
+/// such as `·` or `→`, which some terminals draw two cells wide).
+pub fn sep() -> &'static str {
+    if is_rich() {
+        " ∙ "
+    } else {
+        " | "
     }
 }
 // ─── ANSI helpers ─────────────────────────────────────────────────────────────
@@ -141,7 +152,7 @@ pub fn print_running_cmd(cmd: &str, arg: &str) {
     if is_silent() {
         return;
     }
-    eprintln!("   Running: {cmd} {arg}");
+    eprintln!("  Running: {cmd} {arg}");
 }
 
 pub fn print_checksum_warning(err: &str) {
@@ -150,11 +161,11 @@ pub fn print_checksum_warning(err: &str) {
     }
     if colored() {
         eprintln!(
-            "   {} checksum verification failed: {err}",
+            "  {} checksum verification failed: {err}",
             style("Warning:").yellow().bold()
         );
     } else {
-        eprintln!("   Warning: checksum verification failed: {err}");
+        eprintln!("  Warning: checksum verification failed: {err}");
     }
 }
 
@@ -162,14 +173,14 @@ pub fn print_no_package_manager(pm: &str) {
     if is_silent() {
         return;
     }
-    eprintln!("   No package found for package manager: {pm}");
+    eprintln!("  No package found for package manager: {pm}");
 }
 
 pub fn print_detail(msg: &str) {
     if is_silent() {
         return;
     }
-    eprintln!("   {msg}");
+    eprintln!("  {msg}");
 }
 
 pub fn print_section_header(title: &str) {
@@ -203,25 +214,68 @@ pub fn print_already_current(tool_name: &str, version: &str, tool_id: &str) {
 }
 
 pub fn print_summary(upgraded: usize, uptodate: usize, failed: usize, elapsed_ms: u64) {
+    print_counts(
+        &[
+            (upgraded, "upgraded", Tone::Good),
+            (uptodate, "already current", Tone::Plain),
+            (failed, "failed", Tone::Bad),
+        ],
+        elapsed_ms,
+    );
+}
+
+/// How a count on a summary line is colored when it is non-zero.
+#[derive(Clone, Copy)]
+pub enum Tone {
+    Good,
+    Plain,
+    Bad,
+}
+
+/// Print a "==> Summary" section: `3 installed ∙ 1 skipped ∙ 0 failed ∙ 4.2s`.
+pub fn print_counts(parts: &[(usize, &str, Tone)], elapsed_ms: u64) {
     if is_silent() {
         return;
     }
-    let secs = elapsed_ms / 1000;
-    let frac = (elapsed_ms % 1000) / 100;
+    let mut items: Vec<String> = parts
+        .iter()
+        .map(|&(n, label, tone)| {
+            let text = format!("{n} {label}");
+            if !colored() {
+                return text;
+            }
+            match (tone, n) {
+                (_, 0) => style(text).dim().to_string(),
+                (Tone::Good, _) => style(text).green().bold().to_string(),
+                (Tone::Bad, _) => style(text).red().bold().to_string(),
+                (Tone::Plain, _) => text,
+            }
+        })
+        .collect();
+    items.push(format!(
+        "{}.{}s",
+        elapsed_ms / 1000,
+        (elapsed_ms % 1000) / 100
+    ));
     print_section_header("Summary");
+    eprintln!("  {}\n", items.join(sep()));
+}
+
+/// Header shown before each item when a command works through several tools:
+/// `[2/5] kubectl`.
+pub fn print_item_header(index: usize, total: usize, name: &str) {
+    if is_silent() {
+        return;
+    }
+    let counter = format!("[{index}/{total}]");
     if colored() {
         eprintln!(
-            "  {}  ·  {} already current  ·  {}  ·  {secs}.{frac}s",
-            style(format!("{upgraded} upgraded")).green().bold(),
-            uptodate,
-            if failed > 0 {
-                style(format!("{failed} failed")).red().bold().to_string()
-            } else {
-                style(format!("{failed} failed")).dim().to_string()
-            }
+            "\n{} {}",
+            style(counter).dim(),
+            style(name).bold().underlined()
         );
     } else {
-        eprintln!("  {upgraded} upgraded  ·  {uptodate} already current  ·  {failed} failed  ·  {secs}.{frac}s");
+        eprintln!("\n{counter} {name}");
     }
 }
 
@@ -236,9 +290,19 @@ pub fn fmt_timestamp(ts_str: &str) -> String {
     ts_str.to_string()
 }
 
-/// Return the terminal width, defaulting to 80.
+/// Width of the terminal human output goes to (stderr). When stderr is not a
+/// terminal (piped, or captured by another program), use `$COLUMNS` if set,
+/// otherwise 100.
 pub fn terminal_width() -> usize {
-    Term::stdout().size().1 as usize
+    let term = Term::stderr();
+    if term.is_term() {
+        return term.size().1 as usize;
+    }
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|c| c.parse().ok())
+        .filter(|&c: &usize| c > 0)
+        .unwrap_or(100)
 }
 
 /// Pad `s` to `width` visible columns, ignoring ANSI escape codes when measuring.

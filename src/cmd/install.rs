@@ -62,15 +62,18 @@ pub fn run(args: &InstallArgs, state: &mut State, tools: &[Tool]) -> anyhow::Res
 
     let variant_arg = args.variant.as_deref();
     let total = args.tools.len();
+    let mut tally = Tally::start();
     for (i, tool_name) in args.tools.iter().enumerate() {
         if total > 1 {
-            eprintln!("─── [{}/{total}] {} ───", i + 1, tool_name);
+            output::print_item_header(i + 1, total, tool_name);
         }
         if !validate::is_valid_tool_id(tool_name) {
             output::print_error(&format!("invalid tool name '{tool_name}'"));
+            tally.failed += 1;
             continue;
         }
-        if let Err(e) = install_tool(
+        let before = install_marker(state, tool_name);
+        let result = install_tool(
             tool_name,
             version_arg,
             force,
@@ -78,11 +81,75 @@ pub fn run(args: &InstallArgs, state: &mut State, tools: &[Tool]) -> anyhow::Res
             variant_arg,
             state,
             tools,
-        ) {
-            eprintln!("  Error installing {tool_name}: {e:#}");
-        }
+        );
+        let known = find_tool(tool_name, tools).is_some();
+        tally.record(result, tool_name, known, before, state);
+    }
+    if total > 1 {
+        tally.print();
     }
     Ok(())
+}
+
+/// What `state` says about a tool's install, used to tell whether an
+/// `install_tool` call that returned Ok actually installed something.
+fn install_marker(state: &State, id: &str) -> Option<(String, String)> {
+    state
+        .get_entry(id)
+        .map(|e| (e.version.clone(), e.installed_at.clone()))
+}
+
+/// Counts for the summary printed after a multi-tool install.
+struct Tally {
+    installed: usize,
+    skipped: usize,
+    failed: usize,
+    start: std::time::Instant,
+}
+
+impl Tally {
+    fn start() -> Self {
+        Self {
+            installed: 0,
+            skipped: 0,
+            failed: 0,
+            start: std::time::Instant::now(),
+        }
+    }
+
+    fn record(
+        &mut self,
+        result: anyhow::Result<()>,
+        id: &str,
+        known: bool,
+        before: Option<(String, String)>,
+        state: &State,
+    ) {
+        match result {
+            Err(e) => {
+                eprintln!("  Error installing {id}: {e:#}");
+                self.failed += 1;
+            }
+            // install_tool reports an unknown tool itself and returns Ok.
+            Ok(()) if !known => self.failed += 1,
+            // Ok also covers "already up to date" and similar early returns;
+            // only count it as installed if state changed.
+            Ok(()) if install_marker(state, id) != before => self.installed += 1,
+            Ok(()) => self.skipped += 1,
+        }
+    }
+
+    fn print(&self) {
+        use output::Tone;
+        output::print_counts(
+            &[
+                (self.installed, "installed", Tone::Good),
+                (self.skipped, "skipped", Tone::Plain),
+                (self.failed, "failed", Tone::Bad),
+            ],
+            self.start.elapsed().as_millis() as u64,
+        );
+    }
 }
 
 fn install_group(
@@ -109,14 +176,16 @@ fn install_group(
     }
 
     let total = group_tools.len();
-    eprintln!("\nInstalling group '{group_name}' ({total} tools)\n");
+    output::print_section_header(&format!("Installing group '{group_name}' ({total} tools)"));
 
+    let mut tally = Tally::start();
     for (i, t) in group_tools.iter().enumerate() {
-        eprintln!("─── [{}/{total}] {} ───", i + 1, t.name);
-        if let Err(e) = install_tool(t.id.as_str(), None, force, false, None, state, tools) {
-            eprintln!("  Error installing {}: {e:#}", t.id);
-        }
+        output::print_item_header(i + 1, total, &t.name);
+        let before = install_marker(state, &t.id);
+        let result = install_tool(t.id.as_str(), None, force, false, None, state, tools);
+        tally.record(result, &t.id, true, before, state);
     }
+    tally.print();
     Ok(())
 }
 

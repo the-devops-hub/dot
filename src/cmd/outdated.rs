@@ -1,6 +1,7 @@
 use crate::platform::PackageManager;
 use crate::state::{State, ToolEntry};
 use crate::tool::{InstallStrategy, Tool};
+use crate::ui::format::{self, OutputFormat};
 use crate::ui::output;
 use clap::Args;
 use console::style;
@@ -29,49 +30,48 @@ fn resolve_latest(tool: &Tool, state: &State) -> Option<String> {
     tool.version_source.resolve().ok()
 }
 
-/// Maximum concurrent version checks: enough to hide latency without hammering
-/// the GitHub API (unauthenticated requests are rate limited).
-const MAX_WORKERS: usize = 8;
+/// Result of comparing one installed tool against its upstream.
+pub struct UpdateCheck {
+    /// Version on disk right now (falls back to the one recorded in state).
+    pub installed: String,
+    /// Newest available version, or `None` if the lookup failed.
+    pub latest: Option<String>,
+}
 
-/// Map `f` over `items` on up to `MAX_WORKERS` threads, returning results in the
-/// original order.
-fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
+impl UpdateCheck {
+    pub fn is_outdated(&self) -> bool {
+        self.latest.as_ref().is_some_and(|l| *l != self.installed)
+    }
+}
 
-    let next = AtomicUsize::new(0);
-    let results: Mutex<Vec<Option<R>>> = Mutex::new((0..items.len()).map(|_| None).collect());
-    std::thread::scope(|scope| {
-        for _ in 0..MAX_WORKERS.min(items.len()) {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(item) = items.get(i) else { break };
-                let r = f(item);
-                results.lock().unwrap()[i] = Some(r);
-            });
-        }
-    });
-    results
-        .into_inner()
-        .unwrap()
-        .into_iter()
-        .map(|r| r.expect("every item is processed"))
-        .collect()
+/// Check each installed tool for updates. The version command and the upstream
+/// lookup are slow (a subprocess and a network call), so they run on a small
+/// worker pool. Results come back in the same order as `items`.
+pub fn check_updates(items: &[(&Tool, &ToolEntry)], state: &State) -> Vec<UpdateCheck> {
+    crate::util::parallel_map(items, |(t, entry)| UpdateCheck {
+        installed: t
+            .installed_version(Some(&entry.version))
+            .unwrap_or_else(|| entry.version.clone()),
+        latest: resolve_latest(t, state),
+    })
 }
 
 #[derive(Debug, Args)]
-pub struct OutdatedArgs {}
+pub struct OutdatedArgs {
+    /// Output format
+    #[arg(short, long, value_enum, default_value_t = OutputFormat::Table)]
+    pub output: OutputFormat,
+}
 
-pub fn run(_args: &OutdatedArgs, state: &State, tools: &[Tool]) -> anyhow::Result<()> {
+pub fn run(args: &OutdatedArgs, state: &State, tools: &[Tool]) -> anyhow::Result<()> {
     struct OutdatedEntry<'a> {
+        id: &'a str,
         name: &'a str,
         installed: String,
         latest: String,
         pinned: bool,
     }
 
-    // Installed tools only; the version command and the upstream lookup for each one
-    // are slow (a subprocess and a network call), so they run on a small worker pool.
     let installed_tools: Vec<(&Tool, &ToolEntry)> = tools
         .iter()
         .filter_map(|t| match state.get_entry(&t.id) {
@@ -80,26 +80,42 @@ pub fn run(_args: &OutdatedArgs, state: &State, tools: &[Tool]) -> anyhow::Resul
         })
         .collect();
     let checked = installed_tools.len();
-    let checks = parallel_map(&installed_tools, |(t, entry)| {
-        let installed = t
-            .installed_version(Some(&entry.version))
-            .unwrap_or_else(|| entry.version.clone());
-        let latest = resolve_latest(t, state);
-        (installed, latest)
-    });
+    let checks = check_updates(&installed_tools, state);
 
     let mut outdated: Vec<OutdatedEntry> = Vec::new();
-    for ((t, entry), (installed, latest)) in installed_tools.iter().zip(checks) {
-        let Some(latest) = latest else { continue };
-        if latest == installed {
+    for ((t, entry), check) in installed_tools.iter().zip(checks) {
+        if !check.is_outdated() {
             continue;
         }
         outdated.push(OutdatedEntry {
+            id: &t.id,
             name: &t.name,
-            installed,
-            latest,
+            installed: check.installed,
+            latest: check.latest.unwrap_or_default(),
             pinned: entry.pinned,
         });
+    }
+
+    outdated.sort_by(|a, b| a.id.cmp(b.id));
+
+    if !args.output.is_table() {
+        let records: Vec<serde_json::Value> = outdated
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "id": e.id,
+                    "name": e.name,
+                    "installed": e.installed,
+                    "latest": e.latest,
+                    "pinned": e.pinned,
+                })
+            })
+            .collect();
+        return format::emit_list(
+            args.output,
+            &records,
+            &["id", "installed", "latest", "pinned"],
+        );
     }
 
     if outdated.is_empty() {
@@ -116,60 +132,54 @@ pub fn run(_args: &OutdatedArgs, state: &State, tools: &[Tool]) -> anyhow::Resul
     ));
 
     let colored = output::get_render_mode() == output::RenderMode::Rich;
-    if colored {
-        eprintln!(
-            "\n{} {} {} {}",
-            output::pad_to(&style("Tool").bold().to_string(), 18),
-            output::pad_to(&style("Current").bold().to_string(), 14),
-            output::pad_to(&style("Latest").bold().to_string(), 14),
-            style("Pinned").bold(),
-        );
-    } else {
-        eprintln!("\n{:<18} {:<14} {:<14} Pinned", "Tool", "Current", "Latest");
-    }
-
-    for e in &outdated {
-        let name_trunc = &e.name[..e.name.len().min(17)];
-        let cur_trunc = &e.installed[..e.installed.len().min(13)];
-        let lat_trunc = &e.latest[..e.latest.len().min(13)];
-        if e.pinned {
-            if colored {
-                eprintln!(
-                    "{name_trunc:<18} {cur_trunc:<14} {lat_trunc:<14} {}",
-                    style("~").dim()
-                );
-            } else {
-                eprintln!("{name_trunc:<18} {cur_trunc:<14} {lat_trunc:<14} ~");
-            }
+    let w_name = outdated
+        .iter()
+        .map(|e| e.name.len())
+        .chain([4])
+        .max()
+        .unwrap_or(4);
+    let w_cur = outdated
+        .iter()
+        .map(|e| e.installed.len())
+        .chain([7])
+        .max()
+        .unwrap_or(7);
+    let w_lat = outdated
+        .iter()
+        .map(|e| e.latest.len())
+        .chain([6])
+        .max()
+        .unwrap_or(6);
+    let bold = |s: &str| {
+        if colored {
+            style(s).bold().to_string()
         } else {
-            eprintln!("{name_trunc:<18} {cur_trunc:<14} {lat_trunc:<14}");
+            s.to_string()
         }
+    };
+    eprintln!(
+        "\n  {}  {}  {}  {}",
+        output::pad_to(&bold("Tool"), w_name),
+        output::pad_to(&bold("Current"), w_cur),
+        output::pad_to(&bold("Latest"), w_lat),
+        bold("Pinned"),
+    );
+    for e in &outdated {
+        let latest = if colored {
+            style(&e.latest).yellow().bold().to_string()
+        } else {
+            e.latest.clone()
+        };
+        let pin = if e.pinned { "yes" } else { "" };
+        let line = format!(
+            "  {:<w_name$}  {:<w_cur$}  {}  {pin}",
+            e.name,
+            e.installed,
+            output::pad_to(&latest, w_lat),
+        );
+        eprintln!("{}", line.trim_end());
     }
 
     eprintln!("\nRun 'dot upgrade' to upgrade all (pinned skipped unless --force).\n");
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parallel_map_keeps_order_and_runs_concurrently() {
-        let items: Vec<u64> = (0..20).collect();
-        let start = std::time::Instant::now();
-        let out = parallel_map(&items, |n| {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            n * 2
-        });
-        assert_eq!(out, (0..20).map(|n| n * 2).collect::<Vec<_>>());
-        // 20 x 100ms sequentially is 2s; with 8 workers it is about 300ms.
-        assert!(start.elapsed() < std::time::Duration::from_millis(1200));
-    }
-
-    #[test]
-    fn parallel_map_handles_empty_input() {
-        let out: Vec<u8> = parallel_map(&Vec::<u8>::new(), |n| *n);
-        assert!(out.is_empty());
-    }
 }

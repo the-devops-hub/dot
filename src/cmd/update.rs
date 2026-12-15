@@ -38,7 +38,10 @@ pub fn run(args: &UpdateArgs, state: &mut State) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    output::print_step_start("Updating", &format!("{CURRENT_VERSION} → {latest}"));
+    output::print_step_start(
+        "Updating",
+        &format!("{CURRENT_VERSION} {} {latest}", output::step_arrow()),
+    );
 
     let os = OperatingSystem::current();
     let arch = Arch::current();

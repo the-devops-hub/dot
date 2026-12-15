@@ -9,6 +9,7 @@ pub struct DownloadProgress {
     term: Term,
     active: bool,
     rich: bool,
+    started: Instant,
     last_update: Cell<Option<Instant>>,
     last_done: Cell<u64>,
     last_total: Cell<Option<u64>>,
@@ -23,6 +24,7 @@ impl DownloadProgress {
             term,
             active,
             rich,
+            started: Instant::now(),
             last_update: Cell::new(None),
             last_done: Cell::new(0),
             last_total: Cell::new(None),
@@ -43,7 +45,7 @@ impl DownloadProgress {
         }
         self.last_update.set(Some(now));
         let width = self.term.size().1 as usize;
-        let line = render_line(done, total, width, self.rich);
+        let line = render_line(done, total, self.started.elapsed(), false, width, self.rich);
         let _ = self.term.clear_line();
         let _ = self.term.write_str(&line);
     }
@@ -57,7 +59,14 @@ impl DownloadProgress {
         // If total is known show it as 100%; if not, treat done bytes as the total.
         let display_total = total.or(if done > 0 { Some(done) } else { None });
         let width = self.term.size().1 as usize;
-        let line = render_line(done, display_total, width, self.rich);
+        let line = render_line(
+            done,
+            display_total,
+            self.started.elapsed(),
+            true,
+            width,
+            self.rich,
+        );
         let _ = self.term.clear_line();
         let _ = self.term.write_str(&line);
         let _ = self.term.write_line("");
@@ -73,48 +82,101 @@ impl Drop for DownloadProgress {
     }
 }
 
-fn render_line(done: u64, total: Option<u64>, term_width: usize, rich: bool) -> String {
-    if let Some(total) = total.filter(|&t| t > 0) {
-        let pct = ((done as f64 / total as f64) * 100.0).min(100.0) as u32;
-        // Both columns use the same fixed-width format - bar position never shifts.
-        let done_str = fmt_fixed(done, total);
-        let total_str = fmt_fixed(total, total);
-        let prefix = format!("  {} / {}  ", done_str, total_str);
-        let suffix = format!("  {:>3}%", pct);
-        let avail = term_width.saturating_sub(prefix.len() + suffix.len());
-        let bar_w = avail.min(30);
-        if bar_w > 2 {
-            let filled = (pct as usize * bar_w / 100).min(bar_w);
-            let empty = bar_w - filled;
-            let bar = if rich {
-                format!("{}{}", "━".repeat(filled), "░".repeat(empty))
-            } else {
-                format!("[{}{}]", "#".repeat(filled), "-".repeat(empty))
-            };
-            format!("{prefix}{bar}{suffix}")
-        } else {
-            format!("{prefix}{suffix}")
+/// Speed is only shown once there's enough data for it to mean something.
+const MIN_ELAPSED_FOR_RATE: Duration = Duration::from_millis(300);
+
+/// One progress line, e.g.
+///   `   4.1 MB / 14.8 MB  ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬   27%   8.2 MB/s    1s left`
+///   `  14.8 MB / 14.8 MB  ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬  100%   9.1 MB/s  in 1.6s`
+/// Every field has a fixed width while the download runs, so nothing shifts.
+/// The rich bar uses `▬`, which is one cell wide in every terminal (unlike
+/// `━`/`░`, which some terminals draw two cells wide, wrapping the line).
+fn render_line(
+    done: u64,
+    total: Option<u64>,
+    elapsed: Duration,
+    finished: bool,
+    term_width: usize,
+    rich: bool,
+) -> String {
+    let secs = elapsed.as_secs_f64();
+    let rate = (elapsed >= MIN_ELAPSED_FOR_RATE && done > 0).then(|| done as f64 / secs);
+    let rate_str = rate
+        .map(|r| format!("{:>8}/s", fmt_bytes(r as u64)))
+        .unwrap_or_else(|| " ".repeat(10));
+
+    let Some(total) = total.filter(|&t| t > 0) else {
+        let mut line = format!("  {} downloaded", fmt_bytes(done));
+        if rate.is_some() {
+            line.push_str(&format!("  {}", rate_str.trim_start()));
         }
+        return line;
+    };
+
+    let pct = ((done as f64 / total as f64) * 100.0).min(100.0) as u32;
+    let total_str = fmt_in_unit(total, total);
+    let done_str = fmt_in_unit(done, total);
+    let prefix = format!("  {done_str:>w$} / {total_str}  ", w = total_str.len());
+
+    let tail = if finished {
+        format!("in {}", fmt_duration(secs))
     } else {
-        format!("  {} downloaded", fmt_bytes(done))
+        match rate {
+            Some(r) if r > 0.0 => {
+                let left = total.saturating_sub(done) as f64 / r;
+                format!("{} left", fmt_duration(left))
+            }
+            _ => String::new(),
+        }
+    };
+    let suffix = format!("  {pct:>3}%  {rate_str}  {tail:>9}");
+    let suffix = suffix.trim_end();
+
+    let avail = term_width.saturating_sub(prefix.len() + suffix.len());
+    let bar_w = avail.min(30);
+    if bar_w <= 2 {
+        // Narrow terminal: drop the bar, keep the numbers.
+        return format!("{prefix}{}", suffix.trim_start());
+    }
+    let filled = (pct as usize * bar_w / 100).min(bar_w);
+    let empty = bar_w - filled;
+    let bar = if rich {
+        format!(
+            "{}{}",
+            console::style("▬".repeat(filled)).cyan(),
+            console::style("▬".repeat(empty)).dim()
+        )
+    } else {
+        format!("[{}{}]", "#".repeat(filled), "-".repeat(empty))
+    };
+    format!("{prefix}{bar}{suffix}")
+}
+
+/// `bytes` in the unit `reference` would be shown in, so `done` and `total`
+/// read alike (`4.1 MB / 14.8 MB`, never `900.0 KB / 14.8 MB`).
+fn fmt_in_unit(bytes: u64, reference: u64) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if reference < 1024 {
+        format!("{bytes} B")
+    } else if reference < 1024 * 1024 {
+        format!("{:.1} KB", b / KB)
+    } else if reference < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", b / (KB * KB))
+    } else {
+        format!("{:.2} GB", b / (KB * KB * KB))
     }
 }
 
-/// Format `bytes` in the same unit as `reference`, with a fixed-width numeric column so both
-/// the `done` and `total` fields always occupy identical screen widths:
-///   B  → "{:>4} B"       e.g. "   0 B" … "1023 B"   (6 chars)
-///   KB → "{:>5.1} KB"    e.g. "  0.0 KB" … "999.9 KB" (8 chars)
-///   MB → "{:>5.1} MB"    e.g. "  0.0 MB" … "999.9 MB" (8 chars)
-///   GB → "{:>6.2} GB"    e.g. "  0.00 GB" … "999.99 GB" (9 chars)
-fn fmt_fixed(bytes: u64, reference: u64) -> String {
-    if reference < 1024 {
-        format!("{:>4} B", bytes)
-    } else if reference < 1024 * 1024 {
-        format!("{:>5.1} KB", bytes as f64 / 1024.0)
-    } else if reference < 1024 * 1024 * 1024 {
-        format!("{:>5.1} MB", bytes as f64 / (1024.0 * 1024.0))
+/// `0.4s`, `12s`, `3m05s`.
+fn fmt_duration(secs: f64) -> String {
+    if secs < 10.0 {
+        format!("{secs:.1}s")
+    } else if secs < 60.0 {
+        format!("{}s", secs.round() as u64)
     } else {
-        format!("{:>6.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+        let s = secs.round() as u64;
+        format!("{}m{:02}s", s / 60, s % 60)
     }
 }
 
@@ -145,73 +207,92 @@ mod tests {
         assert_eq!(fmt_bytes(1024 * 1024 * 1024), "1.00 GB");
     }
 
+    const NO_TIME: Duration = Duration::ZERO;
+
     #[test]
     fn render_line_with_known_total() {
-        // 512 KB of 1 MB - both in MB unit, numeric field is always {:>5.1}.
-        let line = render_line(512 * 1024, Some(1024 * 1024), 80, false);
-        assert!(line.contains("  0.5 MB /   1.0 MB"), "got: {line}");
+        let line = render_line(512 * 1024, Some(1024 * 1024), NO_TIME, false, 80, false);
+        assert!(line.starts_with("  0.5 MB / 1.0 MB  ["), "got: {line}");
+        assert!(line.contains(" 50%"), "got: {line}");
+    }
+
+    #[test]
+    fn render_line_width_is_stable_while_downloading() {
+        // Prefix and total length must not change between first and last byte,
+        // or the bar would jump around.
+        let total = 45 * 1024 * 1024u64;
+        let t = Duration::from_secs(2);
+        let lines: Vec<String> = [0, total / 100, total / 2, total - 1]
+            .iter()
+            .map(|&d| render_line(d, Some(total), t, false, 100, false))
+            .collect();
+        let bar_at = |s: &str| s.find('[').unwrap();
+        for l in &lines {
+            assert_eq!(bar_at(l), bar_at(&lines[0]), "bar moved: {l:?}");
+        }
+    }
+
+    #[test]
+    fn render_line_rich_bar_has_only_narrow_glyphs() {
+        let line = render_line(1024, Some(2048), NO_TIME, false, 80, true);
+        let plain = console::strip_ansi_codes(&line);
+        assert!(plain.contains('▬'), "got: {plain}");
+        assert!(!plain.contains('━') && !plain.contains('░'), "got: {plain}");
+    }
+
+    #[test]
+    fn render_line_shows_speed_and_time_left() {
+        let mb = 1024 * 1024u64;
+        let line = render_line(
+            4 * mb,
+            Some(10 * mb),
+            Duration::from_secs(2),
+            false,
+            120,
+            false,
+        );
+        assert!(line.contains("2.0 MB/s"), "got: {line}");
+        assert!(line.contains("3.0s left"), "got: {line}");
+    }
+
+    #[test]
+    fn render_line_finished_shows_elapsed() {
+        let mb = 1024 * 1024u64;
+        let line = render_line(
+            10 * mb,
+            Some(10 * mb),
+            Duration::from_secs(4),
+            true,
+            120,
+            false,
+        );
+        assert!(line.contains("100%"), "got: {line}");
+        assert!(line.contains("in 4.0s"), "got: {line}");
+    }
+
+    #[test]
+    fn render_line_narrow_terminal_drops_bar() {
+        let line = render_line(512, Some(1024), NO_TIME, false, 20, false);
+        assert!(!line.contains('['), "got: {line}");
         assert!(line.contains("50%"), "got: {line}");
     }
 
     #[test]
-    fn render_line_prefix_width_is_stable() {
-        // prefix length must not change between first and last byte
-        let total = 45 * 1024 * 1024u64;
-        let first = render_line(0, Some(total), 80, false);
-        let mid = render_line(total / 2, Some(total), 80, false);
-        let last = render_line(total, Some(total), 80, false);
-        // isolate the "NNN / NNN  " prefix (everything before the bar or suffix)
-        let prefix_len = |s: &str| {
-            s.find('[')
-                .or_else(|| s.find('━'))
-                .or_else(|| s.find('░'))
-                .unwrap_or(s.len())
-        };
-        assert_eq!(prefix_len(&first), prefix_len(&mid), "prefix shifted mid");
-        assert_eq!(prefix_len(&first), prefix_len(&last), "prefix shifted last");
-    }
-
-    #[test]
     fn render_line_without_total() {
-        let line = render_line(2 * 1024 * 1024, None, 80, false);
+        let line = render_line(2 * 1024 * 1024, None, NO_TIME, false, 80, false);
         assert!(line.contains("2.0 MB downloaded"), "got: {line}");
     }
 
     #[test]
-    fn render_line_at_100_pct() {
-        let line = render_line(1024, Some(1024), 80, false);
-        assert!(line.contains("100%"), "got: {line}");
-    }
-
-    #[test]
     fn render_line_zero_total_falls_back() {
-        let line = render_line(4096, Some(0), 80, false);
+        let line = render_line(4096, Some(0), NO_TIME, false, 80, false);
         assert!(line.contains("downloaded"), "got: {line}");
     }
 
     #[test]
-    fn fmt_fixed_always_same_width_within_unit() {
-        // MB tier: every value must produce an 8-char string
-        let mb = 1024 * 1024u64;
-        for bytes in [0, mb / 100, mb / 2, mb - 1, mb] {
-            let s = fmt_fixed(bytes, mb);
-            assert_eq!(
-                s.len(),
-                8,
-                "fmt_fixed({bytes}, {mb}) = \"{s}\" (len {})",
-                s.len()
-            );
-        }
-        // KB tier: every value must produce an 8-char string
-        let kb = 1024u64;
-        for bytes in [0, 512, 999 * kb / 10, kb - 1] {
-            let s = fmt_fixed(bytes, kb);
-            assert_eq!(
-                s.len(),
-                8,
-                "fmt_fixed({bytes}, {kb}) = \"{s}\" (len {})",
-                s.len()
-            );
-        }
+    fn fmt_duration_ranges() {
+        assert_eq!(fmt_duration(0.44), "0.4s");
+        assert_eq!(fmt_duration(12.4), "12s");
+        assert_eq!(fmt_duration(185.0), "3m05s");
     }
 }

@@ -38,6 +38,9 @@ pub fn run(_args: &GroupsArgs, tools: &[Tool]) -> anyhow::Result<()> {
         eprintln!("{:<16} {:<7} {desc}", group.name(), count);
     }
 
-    eprintln!("\nTip: 'dot list -g <group>'  ·  'dot install -g <group>'\n");
+    eprintln!(
+        "\nTip: 'dot list -g <group>'{}'dot install -g <group>'\n",
+        output::sep()
+    );
     Ok(())
 }

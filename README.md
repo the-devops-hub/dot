@@ -38,8 +38,10 @@ dot install --group all     # everything, no regrets
 ## Commands
 
 ```sh
-dot list                    # all available tools and their status
+dot list                    # all tools, grouped, with status and a summary line
 dot list -g k8s             # filter by group
+dot list --check            # also look up newer versions (marks them with ↑)
+dot list -l                 # installed tools with version, date and method
 dot search prom             # search by name, group, or description
 dot info terraform          # version, homepage, install details
 dot outdated                # which installed tools have newer versions
@@ -58,6 +60,22 @@ dot unpin <tool>            # resume automatic upgrades
 dot update                  # update dot itself
 dot doctor                  # health check - shell integration, PATH, completions
 ```
+
+### Scripting
+
+`list`, `outdated` and `info` accept `-o json|yaml|tsv`. Machine output goes to
+stdout and the usual human output is skipped, so it pipes cleanly:
+
+```sh
+dot list -o json | jq -r '.[] | select(.status == "installed") | .id'
+dot list --check -o json | jq '.[] | select(.outdated)'
+dot outdated -o tsv | cut -f1,3
+dot info helm -o yaml
+```
+
+In `dot list`, `status` is one of `installed`, `system` (on PATH but not managed by
+dot), `local` (in `~/.local/bin` but untracked) or `not_installed`. `latest` and
+`outdated` are `null` unless you pass `--check`.
 
 ## Groups
 
