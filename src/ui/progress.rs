@@ -143,8 +143,10 @@ fn render_line(
     let bar = if rich {
         format!(
             "{}{}",
-            console::style("▬".repeat(filled)).cyan(),
-            console::style("▬".repeat(empty)).dim()
+            // The two halves differ only by color, so gate it on stderr (where
+            // the bar is drawn), not on stdout as `style` does by default.
+            console::style("▬".repeat(filled)).for_stderr().cyan(),
+            console::style("▬".repeat(empty)).for_stderr().dim()
         )
     } else {
         format!("[{}{}]", "#".repeat(filled), "-".repeat(empty))

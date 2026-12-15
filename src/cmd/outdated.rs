@@ -11,7 +11,7 @@ use console::style;
 /// schemes, and the tag is often well ahead of what the distro repo can install.
 /// Uses whichever variant (see `Tool::variants`) the tool was actually installed
 /// under, so this matches what `dot upgrade` would actually do.
-fn resolve_latest(tool: &Tool, state: &State) -> Option<String> {
+pub fn resolve_latest(tool: &Tool, state: &State) -> Option<String> {
     let strategy = match state
         .get_variant(&tool.id)
         .and_then(|n| tool.variants.get(n))

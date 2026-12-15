@@ -164,8 +164,10 @@ pub fn run(args: &InfoArgs, state: &State, tools: &[Tool]) -> anyhow::Result<()>
 /// details are flattened to top-level keys so TSV can show them as columns.
 fn record(t: &Tool, state: &State) -> serde_json::Value {
     let entry = state.get_entry(&t.id);
-    // Only look upstream for installed tools, same as the table view.
-    let latest = entry.and_then(|_| t.version_source.resolve().ok());
+    // Only look upstream for installed tools, same as the table view. Use the
+    // same lookup as `dot outdated` and `dot list --check`, so system_package
+    // tools compare against the package manager's candidate, not a GitHub tag.
+    let latest = entry.and_then(|_| crate::cmd::outdated::resolve_latest(t, state));
     let outdated = match (entry, &latest) {
         (Some(e), Some(l)) => Some(*l != e.version),
         _ => None,

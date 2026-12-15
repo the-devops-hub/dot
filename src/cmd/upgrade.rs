@@ -1,3 +1,4 @@
+use super::install::InstallOutcome;
 use crate::state::State;
 use crate::tool::Tool;
 use crate::ui::output;
@@ -73,6 +74,10 @@ fn run_batch(candidates: &[&Tool], force: bool, state: &mut State, tools: &[Tool
         let before = state.get_version(&t.id).map(|v| v.to_string());
 
         match super::install::install_tool(&t.id, None, force, true, None, state, tools) {
+            // install_tool already printed why (brew failure, no display).
+            Ok(InstallOutcome::Failed) => failed += 1,
+            // A forced reinstall at the same version still counts as current,
+            // so compare versions rather than trusting Installed.
             Ok(_) => {
                 let after = state.get_version(&t.id).map(|v| v.to_string());
                 let changed = match (&before, &after) {

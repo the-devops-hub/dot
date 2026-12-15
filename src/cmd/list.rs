@@ -73,6 +73,21 @@ impl Row<'_> {
         self.check.as_ref().is_some_and(UpdateCheck::is_outdated)
     }
 
+    /// Installed and latest versions as the table shows them: trimmed by
+    /// `display_version`, unless that would make an outdated tool's two versions
+    /// read the same (a release-only bump such as `6.2.0-1.fc45` to
+    /// `6.2.0-2.fc45` would otherwise show as `6.2.0 ➜ 6.2.0`).
+    fn shown_versions(&self) -> (&str, Option<&str>) {
+        let installed = self.version().unwrap_or_default();
+        let latest = self.check.as_ref().and_then(|c| c.latest.as_deref());
+        match latest {
+            Some(l) if self.outdated() && display_version(l) == display_version(installed) => {
+                (installed, Some(l))
+            }
+            _ => (display_version(installed), latest.map(display_version)),
+        }
+    }
+
     /// Version to show: what's on disk when we checked, else what state recorded.
     fn version(&self) -> Option<&str> {
         match &self.check {
@@ -276,7 +291,7 @@ fn paint(
 
 fn version_cell(r: &Row, colored: bool) -> String {
     let mut cell = match r.status {
-        Status::Installed => display_version(r.version().unwrap_or_default()).to_string(),
+        Status::Installed => r.shown_versions().0.to_string(),
         Status::System => paint("system", colored, |s| s.cyan()),
         Status::Local => paint("untracked", colored, |s| s.dim()),
         Status::NotInstalled => String::new(),
@@ -290,9 +305,8 @@ fn version_cell(r: &Row, colored: bool) -> String {
 
 /// `➜ 1.28.0` for outdated tools (only with `--check`), empty otherwise.
 fn latest_cell(r: &Row, colored: bool) -> String {
-    match r.check.as_ref().and_then(|c| c.latest.as_deref()) {
-        Some(latest) if r.outdated() => {
-            let v = display_version(latest);
+    match r.shown_versions().1 {
+        Some(v) if r.outdated() => {
             format!(
                 "{} {}",
                 paint(output::step_arrow(), colored, |s| s.dim()),
@@ -421,14 +435,11 @@ fn print_details(rows: &[Row], checked: bool, colored: bool) {
         .iter()
         .filter_map(|r| {
             let e = r.entry?;
-            let mut row = vec![
-                r.tool.id.clone(),
-                display_version(r.version().unwrap_or_default()).to_string(),
-            ];
+            let mut row = vec![r.tool.id.clone(), r.shown_versions().0.to_string()];
             if checked {
-                row.push(match r.check.as_ref().and_then(|c| c.latest.clone()) {
+                row.push(match r.shown_versions().1 {
                     Some(_) if !r.outdated() => "up to date".to_string(),
-                    Some(l) => display_version(&l).to_string(),
+                    Some(l) => l.to_string(),
                     None => "unknown".to_string(),
                 });
             }
@@ -616,6 +627,27 @@ mod tests {
         assert_eq!(display_version("2.0.0-rc1"), "2.0.0-rc1");
         assert_eq!(display_version("1.0.0-beta.2"), "1.0.0-beta.2");
         assert_eq!(display_version(""), "");
+    }
+
+    #[test]
+    fn shown_versions_keeps_release_only_bumps_visible() {
+        let tools = crate::repository::loader::load_builtin_tools().unwrap();
+        let check = |installed: &str, latest: &str| Row {
+            tool: &tools[0],
+            status: Status::Installed,
+            entry: None,
+            check: Some(UpdateCheck {
+                installed: installed.to_string(),
+                latest: Some(latest.to_string()),
+            }),
+        };
+        let r = check("5:6.2.0-1.fc45", "5:6.2.0-2.fc45");
+        assert_eq!(
+            r.shown_versions(),
+            ("5:6.2.0-1.fc45", Some("5:6.2.0-2.fc45"))
+        );
+        let r = check("5:6.2.0-1.fc45", "5:6.3.0-1.fc45");
+        assert_eq!(r.shown_versions(), ("6.2.0", Some("6.3.0")));
     }
 
     #[test]
