@@ -311,7 +311,7 @@
             },
             "shell_completions": {
                 "bash_cmd": "complete -C terraform terraform",
-                "zsh_cmd": "complete -C terraform terraform",
+                "zsh_cmd": "autoload -U +X bashcompinit && bashcompinit && complete -C terraform terraform",
                 "fish_cmd": null
             }
         },
@@ -334,7 +334,7 @@
             },
             "shell_completions": {
                 "bash_cmd": "complete -C vault vault",
-                "zsh_cmd": "complete -C vault vault",
+                "zsh_cmd": "autoload -U +X bashcompinit && bashcompinit && complete -C vault vault",
                 "fish_cmd": null
             }
         },
@@ -414,7 +414,7 @@
             },
             "shell_completions": {
                 "bash_cmd": "complete -C tofu tofu",
-                "zsh_cmd": "complete -C tofu tofu",
+                "zsh_cmd": "autoload -U +X bashcompinit && bashcompinit && complete -C tofu tofu",
                 "fish_cmd": null
             }
         },
@@ -648,7 +648,7 @@
             },
             "shell_completions": {
                 "bash_cmd": "complete -C \"$HOME/.local/bin/aws_completer\" aws",
-                "zsh_cmd": "complete -C \"$HOME/.local/bin/aws_completer\" aws",
+                "zsh_cmd": "autoload -U +X bashcompinit && bashcompinit && complete -C \"$HOME/.local/bin/aws_completer\" aws",
                 "fish_cmd": "complete -c aws -f -a '(begin; set -lx COMP_LINE (commandline); set -lx COMP_POINT (string length (commandline)); $HOME/.local/bin/aws_completer; end)'"
             }
         },
@@ -1285,6 +1285,331 @@
                 "install_dir_rel": "~/.local/opt/wrangler",
                 "binary_name": "wrangler",
                 "min_node_major": 20
+            }
+        },
+        {
+            "id": "kind",
+            "name": "kind",
+            "description": "Run local Kubernetes clusters using container nodes",
+            "groups": [
+                "k8s"
+            ],
+            "homepage": "https://kind.sigs.k8s.io",
+            "brew_formula": "kind",
+            "version_source": {
+                "type": "github_release",
+                "repo": "kubernetes-sigs/kind"
+            },
+            "strategy": {
+                "type": "direct_binary",
+                "url_template": "https://github.com/kubernetes-sigs/kind/releases/download/v{version}/kind-{os}-{arch}"
+            },
+            "shell_completions": {
+                "bash_cmd": "source <(kind completion bash)",
+                "zsh_cmd": "source <(kind completion zsh)",
+                "fish_cmd": "kind completion fish | source"
+            }
+        },
+        {
+            "id": "velero",
+            "version_command": "velero version --client-only",
+            "name": "Velero",
+            "description": "Back up, restore and migrate Kubernetes cluster resources and volumes",
+            "groups": [
+                "k8s"
+            ],
+            "homepage": "https://velero.io",
+            "brew_formula": "velero",
+            "version_source": {
+                "type": "github_release",
+                "repo": "vmware-tanzu/velero"
+            },
+            "strategy": {
+                "type": "github_release",
+                "url_template": "https://github.com/vmware-tanzu/velero/releases/download/v{version}/velero-v{version}-{os}-{arch}.tar.gz",
+                "binary_in_archive": "velero-v{version}-{os}-{arch}/velero"
+            },
+            "shell_completions": {
+                "bash_cmd": "source <(velero completion bash)",
+                "zsh_cmd": "source <(velero completion zsh)",
+                "fish_cmd": "velero completion fish | source"
+            }
+        },
+        {
+            "id": "packer",
+            "name": "Packer",
+            "description": "Build identical machine images for multiple platforms from one template",
+            "groups": [
+                "iac"
+            ],
+            "homepage": "https://www.packer.io",
+            "brew_formula": "hashicorp/tap/packer",
+            "version_source": {
+                "type": "hashicorp",
+                "product": "packer"
+            },
+            "strategy": {
+                "type": "hashicorp_release",
+                "product": "packer"
+            },
+            "shell_completions": {
+                "bash_cmd": "complete -C packer packer",
+                "zsh_cmd": "autoload -U +X bashcompinit && bashcompinit && complete -C packer packer",
+                "fish_cmd": null
+            }
+        },
+        {
+            "id": "grype",
+            "name": "Grype",
+            "description": "Vulnerability scanner for container images and filesystems",
+            "groups": [
+                "security",
+                "containers"
+            ],
+            "homepage": "https://github.com/anchore/grype",
+            "brew_formula": "grype",
+            "version_source": {
+                "type": "github_release",
+                "repo": "anchore/grype"
+            },
+            "strategy": {
+                "type": "github_release",
+                "url_template": "https://github.com/anchore/grype/releases/download/v{version}/grype_{version}_{os}_{arch}.tar.gz",
+                "binary_in_archive": "grype"
+            },
+            "shell_completions": {
+                "bash_cmd": "source <(grype completion bash)",
+                "zsh_cmd": "source <(grype completion zsh)",
+                "fish_cmd": "grype completion fish | source"
+            }
+        },
+        {
+            "id": "syft",
+            "name": "Syft",
+            "description": "Generate SBOMs (software bills of materials) from container images and filesystems",
+            "groups": [
+                "security",
+                "containers"
+            ],
+            "homepage": "https://github.com/anchore/syft",
+            "brew_formula": "syft",
+            "version_source": {
+                "type": "github_release",
+                "repo": "anchore/syft"
+            },
+            "strategy": {
+                "type": "github_release",
+                "url_template": "https://github.com/anchore/syft/releases/download/v{version}/syft_{version}_{os}_{arch}.tar.gz",
+                "binary_in_archive": "syft"
+            },
+            "shell_completions": {
+                "bash_cmd": "source <(syft completion bash)",
+                "zsh_cmd": "source <(syft completion zsh)",
+                "fish_cmd": "syft completion fish | source"
+            }
+        },
+        {
+            "id": "crane",
+            "version_command": "crane version",
+            "name": "crane",
+            "description": "Inspect, copy and modify container images and registries without a daemon",
+            "groups": [
+                "containers"
+            ],
+            "homepage": "https://github.com/google/go-containerregistry/tree/main/cmd/crane",
+            "brew_formula": "crane",
+            "version_source": {
+                "type": "github_release",
+                "repo": "google/go-containerregistry"
+            },
+            "strategy": {
+                "type": "github_release",
+                "url_template": "https://github.com/google/go-containerregistry/releases/download/v{version}/go-containerregistry_{os_capital}_{arch_alt}.tar.gz",
+                "binary_in_archive": "crane"
+            },
+            "shell_completions": {
+                "bash_cmd": "source <(crane completion bash)",
+                "zsh_cmd": "source <(crane completion zsh)",
+                "fish_cmd": "crane completion fish | source"
+            }
+        },
+        {
+            "id": "bat",
+            "name": "bat",
+            "description": "A cat clone with syntax highlighting and git integration",
+            "groups": [
+                "utils",
+                "terminal"
+            ],
+            "homepage": "https://github.com/sharkdp/bat",
+            "brew_formula": "bat",
+            "version_source": {
+                "type": "github_release",
+                "repo": "sharkdp/bat"
+            },
+            "strategy": {
+                "type": "github_release",
+                "url_template": "https://github.com/sharkdp/bat/releases/download/v{version}/bat-v{version}-{rust_target}.tar.gz",
+                "binary_in_archive": "bat-v{version}-{rust_target}/bat"
+            }
+        },
+        {
+            "id": "fd",
+            "name": "fd",
+            "description": "Simple, fast and user-friendly alternative to find",
+            "groups": [
+                "utils",
+                "terminal"
+            ],
+            "homepage": "https://github.com/sharkdp/fd",
+            "brew_formula": "fd",
+            "version_source": {
+                "type": "github_release",
+                "repo": "sharkdp/fd"
+            },
+            "strategy": {
+                "type": "github_release",
+                "url_template": "https://github.com/sharkdp/fd/releases/download/v{version}/fd-v{version}-{rust_target}.tar.gz",
+                "binary_in_archive": "fd-v{version}-{rust_target}/fd"
+            }
+        },
+        {
+            "id": "delta",
+            "name": "delta",
+            "description": "Syntax-highlighting pager for git, diff and grep output",
+            "groups": [
+                "utils",
+                "cm"
+            ],
+            "homepage": "https://dandavison.github.io/delta/",
+            "brew_formula": "git-delta",
+            "version_source": {
+                "type": "github_release",
+                "repo": "dandavison/delta"
+            },
+            "strategy": {
+                "type": "github_release",
+                "url_template": "https://github.com/dandavison/delta/releases/download/{version}/delta-{version}-{rust_target}.tar.gz",
+                "binary_in_archive": "delta-{version}-{rust_target}/delta"
+            }
+        },
+        {
+            "id": "direnv",
+            "name": "direnv",
+            "description": "Load and unload environment variables depending on the current directory",
+            "groups": [
+                "utils",
+                "terminal"
+            ],
+            "homepage": "https://direnv.net",
+            "brew_formula": "direnv",
+            "version_source": {
+                "type": "github_release",
+                "repo": "direnv/direnv"
+            },
+            "strategy": {
+                "type": "direct_binary",
+                "url_template": "https://github.com/direnv/direnv/releases/download/v{version}/direnv.{os}-{arch}"
+            },
+            "shell_completions": {
+                "bash_cmd": "eval \"$(direnv hook bash)\"",
+                "zsh_cmd": "eval \"$(direnv hook zsh)\"",
+                "fish_cmd": "direnv hook fish | source"
+            }
+        },
+        {
+            "id": "just",
+            "name": "just",
+            "description": "Handy command runner for project-specific tasks",
+            "groups": [
+                "utils",
+                "dev"
+            ],
+            "homepage": "https://just.systems",
+            "brew_formula": "just",
+            "version_source": {
+                "type": "github_release",
+                "repo": "casey/just"
+            },
+            "strategy": {
+                "type": "github_release",
+                "url_template": "https://github.com/casey/just/releases/download/{version}/just-{version}-{arch_uname}-unknown-linux-musl.tar.gz",
+                "binary_in_archive": "just"
+            },
+            "shell_completions": {
+                "bash_cmd": "source <(just --completions bash)",
+                "zsh_cmd": "source <(just --completions zsh)",
+                "fish_cmd": "just --completions fish | source"
+            }
+        },
+        {
+            "id": "eksctl",
+            "version_command": "eksctl version",
+            "name": "eksctl",
+            "description": "Official CLI for creating and managing Amazon EKS clusters",
+            "groups": [
+                "cloud",
+                "k8s"
+            ],
+            "homepage": "https://eksctl.io",
+            "brew_formula": "eksctl",
+            "version_source": {
+                "type": "github_release",
+                "repo": "eksctl-io/eksctl"
+            },
+            "strategy": {
+                "type": "github_release",
+                "url_template": "https://github.com/eksctl-io/eksctl/releases/download/v{version}/eksctl_{os_capital}_{arch}.tar.gz",
+                "binary_in_archive": "eksctl"
+            },
+            "shell_completions": {
+                "bash_cmd": "source <(eksctl completion bash)",
+                "zsh_cmd": "source <(eksctl completion zsh)",
+                "fish_cmd": "eksctl completion fish | source"
+            }
+        },
+        {
+            "id": "act",
+            "name": "act",
+            "description": "Run GitHub Actions workflows locally",
+            "groups": [
+                "cm",
+                "dev"
+            ],
+            "homepage": "https://nektosact.com",
+            "brew_formula": "act",
+            "version_source": {
+                "type": "github_release",
+                "repo": "nektos/act"
+            },
+            "strategy": {
+                "type": "github_release",
+                "url_template": "https://github.com/nektos/act/releases/download/v{version}/act_{os_capital}_{arch_alt}.tar.gz",
+                "binary_in_archive": "act"
+            }
+        },
+        {
+            "id": "glab",
+            "name": "GitLab CLI",
+            "description": "GitLab's official command line tool",
+            "groups": [
+                "cm"
+            ],
+            "homepage": "https://gitlab.com/gitlab-org/cli",
+            "brew_formula": "glab",
+            "version_source": {
+                "type": "gitlab_release",
+                "project": "gitlab-org/cli"
+            },
+            "strategy": {
+                "type": "github_release",
+                "url_template": "https://gitlab.com/gitlab-org/cli/-/releases/v{version}/downloads/glab_{version}_{os}_{arch}.tar.gz",
+                "binary_in_archive": "bin/glab"
+            },
+            "shell_completions": {
+                "bash_cmd": "source <(glab completion -s bash)",
+                "zsh_cmd": "source <(glab completion -s zsh)",
+                "fish_cmd": "glab completion -s fish | source"
             }
         }
     ]

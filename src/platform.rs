@@ -29,6 +29,15 @@ impl OperatingSystem {
         }
     }
 
+    /// Capitalised uname-style name (`Linux`, `Darwin`), used by GoReleaser
+    /// projects such as crane, eksctl and act.
+    pub fn capital_name(self) -> &'static str {
+        match self {
+            OperatingSystem::Linux => "Linux",
+            OperatingSystem::Macos => "Darwin",
+        }
+    }
+
     pub fn zig_name(self) -> &'static str {
         match self {
             OperatingSystem::Linux => "linux",
