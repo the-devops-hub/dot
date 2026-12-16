@@ -33,8 +33,10 @@ pub fn render(tmpl: &str, ctx: &TemplateContext<'_>) -> Result<String, DotError>
                     "arch_x64" => ctx.arch.x64_name(),
                     "arch_suffix" => ctx.arch.suffix_name(),
                     "os_title" => ctx.os.title_name(),
+                    "os_capital" => ctx.os.capital_name(),
                     "os_zig" => ctx.os.zig_name(),
                     "rust_target" => ctx.arch.rust_target(ctx.os),
+                    "rust_target_musl" => ctx.arch.rust_target_musl(ctx.os),
                     "bin_dir" => ctx.bin_dir,
                     "opt_dir" => ctx.opt_dir,
                     _ => {
@@ -172,6 +174,17 @@ mod tests {
     fn render_no_placeholders() {
         let c = ctx("1.0");
         assert_eq!(render("plain-string", &c).unwrap(), "plain-string");
+    }
+
+    #[test]
+    fn render_os_capital() {
+        let c = ctx("1.0.0");
+        let expected = if cfg!(target_os = "macos") {
+            "Darwin"
+        } else {
+            "Linux"
+        };
+        assert_eq!(render("{os_capital}", &c).unwrap(), expected);
     }
 
     #[test]

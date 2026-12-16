@@ -29,6 +29,15 @@ impl OperatingSystem {
         }
     }
 
+    /// Capitalised uname-style name (`Linux`, `Darwin`), used by GoReleaser
+    /// projects such as crane, eksctl and act.
+    pub fn capital_name(self) -> &'static str {
+        match self {
+            OperatingSystem::Linux => "Linux",
+            OperatingSystem::Macos => "Darwin",
+        }
+    }
+
     pub fn zig_name(self) -> &'static str {
         match self {
             OperatingSystem::Linux => "linux",
@@ -119,6 +128,20 @@ impl Arch {
                 Arch::Arm => "arm-apple-darwin",
                 Arch::I386 => "i686-apple-darwin",
             },
+        }
+    }
+
+    /// Like `rust_target`, but the statically linked musl triple on Linux, for
+    /// projects that ship only musl builds there (e.g. just). macOS is unchanged.
+    pub fn rust_target_musl(self, os: OperatingSystem) -> &'static str {
+        match os {
+            OperatingSystem::Linux => match self {
+                Arch::X86_64 => "x86_64-unknown-linux-musl",
+                Arch::Aarch64 => "aarch64-unknown-linux-musl",
+                Arch::Arm => "armv7-unknown-linux-musleabihf",
+                Arch::I386 => "i686-unknown-linux-musl",
+            },
+            OperatingSystem::Macos => self.rust_target(os),
         }
     }
 }
@@ -466,6 +489,18 @@ mod tests {
     fn rust_target_macos_aarch64() {
         assert_eq!(
             Arch::Aarch64.rust_target(OperatingSystem::Macos),
+            "aarch64-apple-darwin"
+        );
+    }
+
+    #[test]
+    fn rust_target_musl_is_musl_on_linux_and_darwin_on_macos() {
+        assert_eq!(
+            Arch::X86_64.rust_target_musl(OperatingSystem::Linux),
+            "x86_64-unknown-linux-musl"
+        );
+        assert_eq!(
+            Arch::Aarch64.rust_target_musl(OperatingSystem::Macos),
             "aarch64-apple-darwin"
         );
     }

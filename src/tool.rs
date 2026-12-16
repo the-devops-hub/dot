@@ -60,6 +60,12 @@ pub struct GithubSourceParams {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct GitlabSourceParams {
+    /// Project path on gitlab.com, e.g. `gitlab-org/cli`.
+    pub project: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct HashicorpSourceParams {
     pub product: String,
 }
@@ -84,6 +90,7 @@ pub struct StaticSourceParams {
 pub enum VersionSource {
     GithubRelease(GithubSourceParams),
     GithubTags(GithubSourceParams),
+    GitlabRelease(GitlabSourceParams),
     Hashicorp(HashicorpSourceParams),
     K8sStableTxt,
     Pypi(PypiSourceParams),
@@ -100,6 +107,7 @@ pub enum VersionSource {
 
 const GITHUB_API_RELEASES: &str = "https://api.github.com/repos/{}/releases";
 const GITHUB_API_TAGS: &str = "https://api.github.com/repos/{}/tags";
+const GITLAB_API_RELEASES: &str = "https://gitlab.com/api/v4/projects/{}/releases?per_page=20";
 const HASHICORP_CHECKPOINT: &str = "https://checkpoint-api.hashicorp.com/v1/check/{}";
 const K8S_STABLE_TXT: &str = "https://dl.k8s.io/release/stable.txt";
 const PYPI_JSON: &str = "https://pypi.org/pypi/{}/json";
@@ -129,6 +137,13 @@ impl VersionSource {
                 let url = GITHUB_API_TAGS.replace("{}", &p.repo);
                 let body = http::get(&url).map_err(|_| DotError::VersionFetchFailed)?;
                 resolve_github_tags(&body, p)
+            }
+
+            VersionSource::GitlabRelease(p) => {
+                // The project path goes into the URL as one segment: `a/b` -> `a%2Fb`.
+                let url = GITLAB_API_RELEASES.replace("{}", &p.project.replace('/', "%2F"));
+                let body = http::get(&url).map_err(|_| DotError::VersionFetchFailed)?;
+                resolve_gitlab_release(&body)
             }
 
             VersionSource::Hashicorp(p) => {
@@ -286,6 +301,25 @@ impl VersionSource {
     }
 }
 
+/// Newest released version from a GitLab `/releases` listing (newest first).
+/// Releases flagged `upcoming_release` (scheduled for a future date) are skipped.
+fn resolve_gitlab_release(body: &str) -> Result<String, crate::error::DotError> {
+    use crate::error::DotError;
+    #[derive(serde::Deserialize)]
+    struct Release {
+        tag_name: String,
+        #[serde(default)]
+        upcoming_release: bool,
+    }
+    let releases: Vec<Release> =
+        serde_json::from_str(body).map_err(|_| DotError::VersionParseFailed)?;
+    releases
+        .into_iter()
+        .find(|r| !r.upcoming_release && !r.tag_name.is_empty())
+        .map(|r| crate::template::tag_to_version(&r.tag_name, None).to_string())
+        .ok_or(DotError::VersionNotFound)
+}
+
 fn resolve_github_release(
     body: &str,
     p: &GithubSourceParams,
@@ -310,28 +344,47 @@ fn resolve_github_release(
 
     let releases: Vec<Release> =
         serde_json::from_str(body).map_err(|_| DotError::VersionParseFailed)?;
-    for rel in releases {
-        if rel.prerelease || rel.draft {
-            continue;
-        }
-        if let Some(ref prefix) = p.filter {
-            if !rel.tag_name.starts_with(prefix.as_str()) {
-                continue;
-            }
-        }
-        if let Some(ref required) = p.require_asset {
-            let has = rel
-                .assets
-                .iter()
-                .any(|a| a.name.contains(required.as_str()));
-            if !has {
-                continue;
-            }
-        }
-        let ver = tag_to_version(&rel.tag_name, p.strip_prefix.as_deref());
-        return Ok(ver.to_string());
-    }
-    Err(DotError::VersionNotFound)
+    let candidates: Vec<&str> = releases
+        .iter()
+        .filter(|rel| !rel.prerelease && !rel.draft)
+        .filter(|rel| {
+            p.filter
+                .as_deref()
+                .is_none_or(|prefix| rel.tag_name.starts_with(prefix))
+        })
+        .filter(|rel| {
+            p.require_asset
+                .as_deref()
+                .is_none_or(|req| rel.assets.iter().any(|a| a.name.contains(req)))
+        })
+        .map(|rel| tag_to_version(&rel.tag_name, p.strip_prefix.as_deref()))
+        .collect();
+
+    // GitHub lists releases newest first by date, but a project may publish a
+    // patch for an older line after a newer release (velero 1.18.5 after
+    // 1.19.0), or release other components from the same repo
+    // (`process-daemon-v0.6.1` in opencode). So take the highest version, and
+    // skip tags that don't start with a number. Ties go to the newer release.
+    candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| numeric_key(v).map(|k| (k, std::cmp::Reverse(i), *v)))
+        .max()
+        .map(|(_, _, v)| v)
+        .or_else(|| candidates.first().copied())
+        .map(str::to_string)
+        .ok_or(DotError::VersionNotFound)
+}
+
+/// Leading dotted-number part of a version as integers: `1.19.0` -> [1, 19, 0],
+/// `2.0.0-rc1` -> [2, 0, 0]. `None` if it doesn't start with a digit.
+fn numeric_key(v: &str) -> Option<Vec<u64>> {
+    let head: &str = v
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .next()
+        .unwrap_or("");
+    let parts: Vec<u64> = head.split('.').map_while(|p| p.parse().ok()).collect();
+    (!parts.is_empty()).then_some(parts)
 }
 
 fn resolve_github_tags(
@@ -589,6 +642,10 @@ pub struct Tool {
     pub brew_formula: Option<String>,
     #[serde(default)]
     pub shell_completions: Option<ShellCompletions>,
+    /// Per-shell init commands that are not completions (e.g. `direnv hook zsh`).
+    /// Unlike completions, these do not wait for zsh's compinit.
+    #[serde(default)]
+    pub shell_hooks: Option<ShellCompletions>,
     #[serde(default)]
     pub aliases: Vec<String>,
     #[serde(default)]
@@ -852,6 +909,87 @@ mod tests {
         let vs: VersionSource =
             serde_json::from_str(r#"{"type":"npm","package":"wrangler"}"#).unwrap();
         assert!(matches!(vs, VersionSource::Npm(_)));
+    }
+
+    #[test]
+    fn deserialize_gitlab_release_source() {
+        let vs: VersionSource =
+            serde_json::from_str(r#"{"type":"gitlab_release","project":"gitlab-org/cli"}"#)
+                .unwrap();
+        assert!(matches!(vs, VersionSource::GitlabRelease(ref p) if p.project == "gitlab-org/cli"));
+    }
+
+    fn gh_params(repo: &str) -> GithubSourceParams {
+        serde_json::from_str(&format!(r#"{{"repo":"{repo}"}}"#)).unwrap()
+    }
+
+    #[test]
+    fn github_release_picks_highest_not_newest() {
+        // velero: a 1.18 backport published after 1.19.0.
+        let body = r#"[
+            {"tag_name":"v1.18.5"},
+            {"tag_name":"v1.18.5-rc.1","prerelease":true},
+            {"tag_name":"v1.19.0"},
+            {"tag_name":"v1.18.4"}
+        ]"#;
+        assert_eq!(
+            resolve_github_release(body, &gh_params("x/velero")).unwrap(),
+            "1.19.0"
+        );
+    }
+
+    #[test]
+    fn github_release_skips_non_numeric_component_tags() {
+        // opencode: other components are released from the same repo.
+        let body = r#"[
+            {"tag_name":"process-daemon-v0.6.1"},
+            {"tag_name":"cli-rs-v0.1.0-preview.6"},
+            {"tag_name":"v2.5.1"}
+        ]"#;
+        assert_eq!(
+            resolve_github_release(body, &gh_params("x/opencode")).unwrap(),
+            "2.5.1"
+        );
+    }
+
+    #[test]
+    fn github_release_compares_numerically_not_as_text() {
+        let body = r#"[{"tag_name":"v1.9.0"},{"tag_name":"v1.10.0"}]"#;
+        assert_eq!(
+            resolve_github_release(body, &gh_params("x/y")).unwrap(),
+            "1.10.0"
+        );
+    }
+
+    #[test]
+    fn github_release_filter_still_applies() {
+        let body = r#"[{"tag_name":"v4.0.0"},{"tag_name":"v3.19.2"}]"#;
+        let p: GithubSourceParams =
+            serde_json::from_str(r#"{"repo":"helm/helm","filter":"v3."}"#).unwrap();
+        assert_eq!(resolve_github_release(body, &p).unwrap(), "3.19.2");
+    }
+
+    #[test]
+    fn numeric_key_parses_leading_numbers() {
+        assert_eq!(numeric_key("1.19.0"), Some(vec![1, 19, 0]));
+        assert_eq!(numeric_key("2.0.0-rc1"), Some(vec![2, 0, 0]));
+        assert_eq!(numeric_key("process-daemon-v0.6.1"), None);
+        assert_eq!(numeric_key(""), None);
+    }
+
+    #[test]
+    fn gitlab_release_skips_upcoming_and_strips_v() {
+        let body = r#"[
+            {"tag_name":"v2.0.0","upcoming_release":true},
+            {"tag_name":"v1.140.0","upcoming_release":false},
+            {"tag_name":"v1.139.0"}
+        ]"#;
+        assert_eq!(resolve_gitlab_release(body).unwrap(), "1.140.0");
+    }
+
+    #[test]
+    fn gitlab_release_empty_list_is_not_found() {
+        assert!(resolve_gitlab_release("[]").is_err());
     }
 
     #[test]
