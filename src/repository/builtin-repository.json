@@ -1511,7 +1511,7 @@
                 "type": "direct_binary",
                 "url_template": "https://github.com/direnv/direnv/releases/download/v{version}/direnv.{os}-{arch}"
             },
-            "shell_completions": {
+            "shell_hooks": {
                 "bash_cmd": "eval \"$(direnv hook bash)\"",
                 "zsh_cmd": "eval \"$(direnv hook zsh)\"",
                 "fish_cmd": "direnv hook fish | source"
@@ -1533,7 +1533,7 @@
             },
             "strategy": {
                 "type": "github_release",
-                "url_template": "https://github.com/casey/just/releases/download/{version}/just-{version}-{arch_uname}-unknown-linux-musl.tar.gz",
+                "url_template": "https://github.com/casey/just/releases/download/{version}/just-{version}-{rust_target_musl}.tar.gz",
                 "binary_in_archive": "just"
             },
             "shell_completions": {

@@ -71,7 +71,7 @@ fn uninstall_one_inner(id: &str, state: &mut State, tools: &[Tool]) -> anyhow::R
     let shell = Shell::detect();
     let had_shell_hook = tools
         .iter()
-        .any(|t| t.id == id && t.shell_completions.is_some());
+        .any(|t| t.id == id && (t.shell_completions.is_some() || t.shell_hooks.is_some()));
     if shell != Shell::Unknown {
         let _ = shell_mod::remove_section(shell, id);
     }

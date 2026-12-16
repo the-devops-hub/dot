@@ -36,6 +36,7 @@ pub fn render(tmpl: &str, ctx: &TemplateContext<'_>) -> Result<String, DotError>
                     "os_capital" => ctx.os.capital_name(),
                     "os_zig" => ctx.os.zig_name(),
                     "rust_target" => ctx.arch.rust_target(ctx.os),
+                    "rust_target_musl" => ctx.arch.rust_target_musl(ctx.os),
                     "bin_dir" => ctx.bin_dir,
                     "opt_dir" => ctx.opt_dir,
                     _ => {

@@ -130,6 +130,20 @@ impl Arch {
             },
         }
     }
+
+    /// Like `rust_target`, but the statically linked musl triple on Linux, for
+    /// projects that ship only musl builds there (e.g. just). macOS is unchanged.
+    pub fn rust_target_musl(self, os: OperatingSystem) -> &'static str {
+        match os {
+            OperatingSystem::Linux => match self {
+                Arch::X86_64 => "x86_64-unknown-linux-musl",
+                Arch::Aarch64 => "aarch64-unknown-linux-musl",
+                Arch::Arm => "armv7-unknown-linux-musleabihf",
+                Arch::I386 => "i686-unknown-linux-musl",
+            },
+            OperatingSystem::Macos => self.rust_target(os),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -475,6 +489,18 @@ mod tests {
     fn rust_target_macos_aarch64() {
         assert_eq!(
             Arch::Aarch64.rust_target(OperatingSystem::Macos),
+            "aarch64-apple-darwin"
+        );
+    }
+
+    #[test]
+    fn rust_target_musl_is_musl_on_linux_and_darwin_on_macos() {
+        assert_eq!(
+            Arch::X86_64.rust_target_musl(OperatingSystem::Linux),
+            "x86_64-unknown-linux-musl"
+        );
+        assert_eq!(
+            Arch::Aarch64.rust_target_musl(OperatingSystem::Macos),
             "aarch64-apple-darwin"
         );
     }

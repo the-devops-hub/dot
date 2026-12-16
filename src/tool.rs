@@ -642,6 +642,10 @@ pub struct Tool {
     pub brew_formula: Option<String>,
     #[serde(default)]
     pub shell_completions: Option<ShellCompletions>,
+    /// Per-shell init commands that are not completions (e.g. `direnv hook zsh`).
+    /// Unlike completions, these do not wait for zsh's compinit.
+    #[serde(default)]
+    pub shell_hooks: Option<ShellCompletions>,
     #[serde(default)]
     pub aliases: Vec<String>,
     #[serde(default)]
