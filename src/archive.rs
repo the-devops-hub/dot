@@ -39,7 +39,9 @@ pub fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<(), DotError>
         let mut entry = archive
             .by_index(i)
             .map_err(|e| DotError::Archive(e.to_string()))?;
-        let name = entry.mangled_name();
+        let name = entry
+            .mangled_name()
+            .map_err(|e| DotError::Archive(e.to_string()))?;
         let dest = dest_dir.join(&name);
         if entry.is_dir() {
             fs::create_dir_all(&dest)?;
