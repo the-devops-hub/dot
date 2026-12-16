@@ -79,19 +79,19 @@ dot), `local` (in `~/.local/bin` but untracked) or `not_installed`. `latest` and
 
 ## Groups
 
-| Group        | Examples                                                         |
-| ------------ | ---------------------------------------------------------------- |
-| `k8s`        | kubectl, helm, k9s, argocd, kubelogin, kubens, kubeseal, krr, kube-linter |
-| `iac`        | terraform, opentofu, terragrunt, tflint, hcledit, terraform-docs |
-| `cloud`      | aws, gcloud, oci, az                                             |
-| `containers` | podman, podman-compose                                           |
-| `cm`         | ansible, gh, lazygit                                             |
-| `security`   | trivy, vault, checkov, kube-linter                               |
-| `utils`      | jq, yq, tldr, btop                                               |
-| `terminal`   | starship                                                         |
-| `dev`        | rust, go, zig                                                    |
-| `ai`         | claude, opencode, llmfit                                         |
-| `all`        | everything above                                                 |
+| Group        | Tools |
+| ------------ | ----- |
+| `k8s`        | argocd, eksctl, flux, helm, k9s, kind, krr, kube-linter, kubectl, kubectx, kubelogin, kubens, kubeseal, kustomize, stern, velero |
+| `iac`        | hcledit, opentofu, packer, terraform, terraform-docs, terragrunt, tflint |
+| `cloud`      | aws, az, eksctl, gcloud, oci, wrangler |
+| `containers` | cosign, crane, grype, hadolint, podman, podman-compose, syft |
+| `cm`         | act, ansible, delta, gh, glab, lazygit, smartgit |
+| `security`   | age, checkov, cosign, gitleaks, grype, hadolint, kube-linter, sops, syft, trivy, vault |
+| `utils`      | bat, btop, cfl, delta, direnv, fd, fzf, jq, jtk, just, rg, tldr, yq |
+| `terminal`   | bat, direnv, fd, fzf, rg, starship |
+| `dev`        | act, go, just, node, rust, shellcheck, wrangler, zig |
+| `ai`         | claude, llmfit, omp, opencode |
+| `all`        | everything above |
 
 ## Shell integration
 
