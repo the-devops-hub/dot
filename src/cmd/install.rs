@@ -460,6 +460,12 @@ fn build_shell_section(tool: &Tool, shell: Shell) -> Option<String> {
         }
     }
 
+    if let Some(ref hooks) = tool.shell_hooks {
+        if let Some(cmd) = hooks.for_shell(shell) {
+            parts.push(guarded_hook(shell, &tool.id, cmd));
+        }
+    }
+
     for alias_name in &tool.aliases {
         if !parts.is_empty() {
             parts.push(String::new());
@@ -518,6 +524,16 @@ fn guarded_completion(shell: Shell, id: &str, cmd: &str) -> String {
         Shell::Zsh => format!(
             "command -v compdef >/dev/null 2>&1 && command -v {id} >/dev/null 2>&1 && {cmd}"
         ),
+        Shell::Unknown => cmd.to_string(),
+    }
+}
+
+/// Like `guarded_completion`, but hooks do not depend on compinit, so zsh only
+/// checks that the tool is on PATH.
+fn guarded_hook(shell: Shell, id: &str, cmd: &str) -> String {
+    match shell {
+        Shell::Fish => format!("if command -q {id}\n    {cmd}\nend"),
+        Shell::Bash | Shell::Zsh => format!("command -v {id} >/dev/null 2>&1 && {cmd}"),
         Shell::Unknown => cmd.to_string(),
     }
 }
@@ -742,6 +758,26 @@ mod tests {
         let section = build_shell_section(&kubectl_tool(), Shell::Fish).unwrap();
         assert!(section.contains("alias k=kubectl"));
         assert!(section.contains("complete -c k -w kubectl"));
+    }
+
+    #[test]
+    fn shell_section_zsh_hook_skips_compdef_guard() {
+        let tool: Tool = serde_json::from_str(
+            r#"{
+                "id": "direnv",
+                "name": "direnv",
+                "groups": ["utils"],
+                "version_source": {"type": "github_release", "repo": "direnv/direnv"},
+                "strategy": {"type": "direct_binary", "url_template": "https://example.com/direnv"},
+                "shell_hooks": {"zsh_cmd": "eval \"$(direnv hook zsh)\""}
+            }"#,
+        )
+        .unwrap();
+        let section = build_shell_section(&tool, Shell::Zsh).unwrap();
+        assert_eq!(
+            section,
+            "command -v direnv >/dev/null 2>&1 && eval \"$(direnv hook zsh)\""
+        );
     }
 
     #[test]

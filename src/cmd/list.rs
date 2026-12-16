@@ -342,11 +342,22 @@ fn print_sections(rows: &[Row], group_filter: Option<&Group>, colored: bool) {
             ]
         })
         .collect();
-    // Names line up across the whole list; the version columns are sized per
-    // section, so a section with nothing installed has no empty gap.
-    let id_w = cells.iter().map(|c| visual(&c[0])).max().unwrap_or(0);
+    // Every column is sized across the whole list, so names, versions and
+    // descriptions each start at the same position in every section. Distro
+    // versions are shortened (see `display_version`), which keeps the version
+    // columns narrow.
+    let col_w = |k: usize| cells.iter().map(|c| visual(&c[k])).max().unwrap_or(0);
+    let (id_w, ver_w, lat_w) = (col_w(0), col_w(1), col_w(2));
     let marker_w = if colored { 1 } else { 3 };
     let width = output::terminal_width();
+    // "  " + marker + " " + id + "  " + [version + "  "] + [latest + "  "]
+    let overhead = 2
+        + marker_w
+        + 1
+        + id_w
+        + 2
+        + if ver_w > 0 { ver_w + 2 } else { 0 }
+        + if lat_w > 0 { lat_w + 2 } else { 0 };
 
     for (group, list) in &sections {
         let installed = list
@@ -364,22 +375,6 @@ fn print_sections(rows: &[Row], group_filter: Option<&Group>, colored: bool) {
         } else {
             eprintln!("\n==> {group}  {count}");
         }
-
-        let col_w = |k: usize| {
-            list.iter()
-                .map(|&i| visual(&cells[i][k]))
-                .max()
-                .unwrap_or(0)
-        };
-        let (ver_w, lat_w) = (col_w(1), col_w(2));
-        // "  " + marker + " " + id + "  " + [version + "  "] + [latest + "  "]
-        let overhead = 2
-            + marker_w
-            + 1
-            + id_w
-            + 2
-            + if ver_w > 0 { ver_w + 2 } else { 0 }
-            + if lat_w > 0 { lat_w + 2 } else { 0 };
 
         for &i in list {
             let r = &rows[i];
