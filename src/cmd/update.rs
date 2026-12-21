@@ -45,16 +45,13 @@ pub fn run(args: &UpdateArgs, state: &mut State) -> anyhow::Result<()> {
 
     let os = OperatingSystem::current();
     let arch = Arch::current();
-    let url = format!(
-        "https://github.com/{GITHUB_REPO}/releases/download/v{latest}/dot-{}-{}.tar.gz",
-        os.name(),
-        arch.go_name()
-    );
+    let asset = format!("dot-{}-{}.tar.gz", os.name(), arch.go_name());
+    let url = format!("https://github.com/{GITHUB_REPO}/releases/download/v{latest}/{asset}");
 
     let home = dirs::home_dir().unwrap_or_default();
     let tmp_dir = home.join(format!(".dot-tmp-update-{latest}"));
     std::fs::create_dir_all(&tmp_dir)?;
-    let archive_path = tmp_dir.join("dot.tar.gz");
+    let archive_path = tmp_dir.join(&asset);
 
     let dl = crate::ui::progress::download(&url, &archive_path);
     if let Err(e) = dl {
@@ -64,6 +61,7 @@ pub fn run(args: &UpdateArgs, state: &mut State) -> anyhow::Result<()> {
     }
 
     let extract_dir = tmp_dir.join("extract");
+    output::print_step_start("Extracting", &asset);
     if let Err(e) = crate::archive::extract_tar_gz(&archive_path, &extract_dir, 0) {
         let _ = std::fs::remove_dir_all(&tmp_dir);
         output::print_error(&format!("extract failed: {e}"));

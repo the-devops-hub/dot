@@ -82,11 +82,17 @@ impl Drop for DownloadProgress {
     }
 }
 
-/// Download `url` to `dest` with a progress line on stderr. Every command that
-/// downloads goes through here, so all downloads look the same. On failure the
-/// partial line is cleared (by `Drop`) instead of being drawn as finished.
+/// Download `url` to `dest`: a `Downloading <file>` step, then a progress line on
+/// stderr. Every command that downloads goes through here, so all downloads look
+/// the same. On failure the partial line is cleared (by `Drop`) instead of being
+/// drawn as finished.
 pub fn download(url: &str, dest: &std::path::Path) -> anyhow::Result<()> {
     use anyhow::Context;
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    crate::ui::output::print_step_start("Downloading", &name);
     let progress = DownloadProgress::new();
     let mut cb = |done, total| progress.update(done, total);
     crate::http::download(url, dest, Some(&mut cb as &mut dyn FnMut(u64, Option<u64>)))

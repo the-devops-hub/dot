@@ -161,7 +161,6 @@ fn execute_github_release(
         .to_string();
     let archive_path = ctx.tmp_dir.join(&filename);
 
-    output::print_step_start("Downloading", &filename);
     crate::ui::progress::download(&url, &archive_path)?;
 
     if let Some(ref tmpl) = s.checksum_url_template {
@@ -197,7 +196,6 @@ fn execute_direct_binary(
     let filename = ctx.tool_id.clone();
     let tmp_bin = ctx.tmp_dir.join(&filename);
 
-    output::print_step_start("Downloading", &filename);
     crate::ui::progress::download(&url, &tmp_bin)?;
     install_binary(&tmp_bin, &ctx.tool_id, &ctx.bin_dir)?;
     Ok(())
@@ -217,7 +215,6 @@ fn execute_hashicorp(
     let archive_name = format!("{}.zip", s.product);
     let archive_path = ctx.tmp_dir.join(&archive_name);
 
-    output::print_step_start("Downloading", &archive_name);
     crate::ui::progress::download(&url, &archive_path)?;
 
     let extract_dir = ctx.tmp_dir.join("extract");
@@ -850,7 +847,6 @@ fn execute_tarball(s: &crate::tool::TarballStrategy, ctx: &InstallContext) -> an
         .to_string();
     let archive_path = ctx.tmp_dir.join(&filename);
 
-    output::print_step_start("Downloading", &filename);
     crate::ui::progress::download(&url, &archive_path)?;
 
     // For sdk_dir installs, extract inside ~/.local/opt so rename is same-filesystem.
@@ -940,7 +936,6 @@ fn execute_script_installer(
         .to_string();
     let installer_path = ctx.tmp_dir.join(&installer_name);
 
-    output::print_step_start("Downloading", &installer_name);
     crate::ui::progress::download(&url, &installer_path)?;
 
     #[cfg(unix)]
