@@ -681,6 +681,34 @@ pub struct Tool {
     pub version_command: Option<String>,
 }
 
+/// Where an installed tool's binary actually is: `~/.local/bin/<id>`, else PATH or
+/// the tool's own extra dirs. Links are followed, so a dangling link (a venv that
+/// was wiped, say) counts as missing.
+pub fn locate_binary(tool_id: &str, tool: Option<&Tool>) -> Option<String> {
+    let names = match tool {
+        Some(t) => t.binary_names(),
+        None => vec![tool_id.to_string()],
+    };
+    let home = dirs::home_dir().unwrap_or_default();
+    let local = home.join(".local/bin").join(tool_id);
+    if local.exists() {
+        return Some(local.to_string_lossy().into_owned());
+    }
+    for name in &names {
+        if let Some(found) = crate::util::find_in_path(name) {
+            return Some(found);
+        }
+        for dir in tool.map(|t| t.shell_path_dirs.as_slice()).unwrap_or(&[]) {
+            let dir = dir.replace("$HOME", home.to_str().unwrap_or(""));
+            let candidate = std::path::Path::new(&dir).join(name);
+            if candidate.is_file() {
+                return candidate.to_str().map(str::to_string);
+            }
+        }
+    }
+    None
+}
+
 impl Tool {
     /// The command used to detect the on-disk version, if any. System packages are
     /// skipped (the package manager is the source of truth for those).

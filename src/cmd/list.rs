@@ -38,6 +38,9 @@ const DESC_MIN: usize = 20;
 enum Status {
     /// Installed and tracked by dot.
     Installed,
+    /// Tracked in dot's state, but its binary is gone (e.g. a failed rebuild left
+    /// a dangling link). `dot install <id> --force` repairs it.
+    Broken,
     /// Found on PATH outside ~/.local/bin (package manager, brew, manual).
     System,
     /// In ~/.local/bin but not tracked in dot's state.
@@ -49,6 +52,7 @@ impl Status {
     fn key(self) -> &'static str {
         match self {
             Status::Installed => "installed",
+            Status::Broken => "broken",
             Status::System => "system",
             Status::Local => "local",
             Status::NotInstalled => "not_installed",
@@ -125,7 +129,11 @@ pub fn run(args: &ListArgs, state: &State, tools: &[Tool]) -> anyhow::Result<()>
         .map(|t| {
             let entry = state.get_entry(&t.id);
             let status = if entry.is_some() {
-                Status::Installed
+                if crate::tool::locate_binary(&t.id, Some(t)).is_some() {
+                    Status::Installed
+                } else {
+                    Status::Broken
+                }
             } else if is_system_installed(&t.id) {
                 Status::System
             } else if bin_dir.join(&t.id).exists() {
@@ -231,6 +239,7 @@ fn marker(r: &Row, colored: bool) -> String {
         match r.status {
             Status::Installed if r.outdated() => style("⇡").yellow().bold().to_string(),
             Status::Installed => style("✓").green().to_string(),
+            Status::Broken => style("!").red().bold().to_string(),
             Status::System => style("◦").cyan().to_string(),
             Status::Local => style("~").dim().to_string(),
             Status::NotInstalled => style("∙").dim().to_string(),
@@ -239,6 +248,7 @@ fn marker(r: &Row, colored: bool) -> String {
         match r.status {
             Status::Installed if r.outdated() => "up ",
             Status::Installed => "ok ",
+            Status::Broken => "!! ",
             Status::System => "sys",
             Status::Local => "loc",
             Status::NotInstalled => "-- ",
@@ -292,6 +302,11 @@ fn paint(
 fn version_cell(r: &Row, colored: bool) -> String {
     let mut cell = match r.status {
         Status::Installed => r.shown_versions().0.to_string(),
+        Status::Broken => format!(
+            "{} {}",
+            r.shown_versions().0,
+            paint("missing", colored, |s| s.red().bold())
+        ),
         Status::System => paint("system", colored, |s| s.cyan()),
         Status::Local => paint("untracked", colored, |s| s.dim()),
         Status::NotInstalled => String::new(),
@@ -487,6 +502,7 @@ fn print_summary(rows: &[Row], group_filter: Option<&Group>, checked: bool, colo
     let count = |s: Status| rows.iter().filter(|r| r.status == s).count();
     let installed = count(Status::Installed);
     let system = count(Status::System);
+    let broken = count(Status::Broken);
     let pinned = rows.iter().filter(|r| r.pinned()).count();
     let outdated = rows.iter().filter(|r| r.outdated()).count();
 
@@ -514,6 +530,11 @@ fn print_summary(rows: &[Row], group_filter: Option<&Group>, checked: bool, colo
     }
     if system > 0 {
         parts.push(paint(system, "from system", |s| s.cyan()));
+    }
+    if broken > 0 {
+        parts.push(paint(broken, "missing (run dot doctor)", |s| {
+            s.red().bold()
+        }));
     }
     let mut line = parts.join(output::sep());
     if let Some(g) = group_filter {

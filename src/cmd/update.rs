@@ -45,32 +45,23 @@ pub fn run(args: &UpdateArgs, state: &mut State) -> anyhow::Result<()> {
 
     let os = OperatingSystem::current();
     let arch = Arch::current();
-    let url = format!(
-        "https://github.com/{GITHUB_REPO}/releases/download/v{latest}/dot-{}-{}.tar.gz",
-        os.name(),
-        arch.go_name()
-    );
+    let asset = format!("dot-{}-{}.tar.gz", os.name(), arch.go_name());
+    let url = format!("https://github.com/{GITHUB_REPO}/releases/download/v{latest}/{asset}");
 
     let home = dirs::home_dir().unwrap_or_default();
     let tmp_dir = home.join(format!(".dot-tmp-update-{latest}"));
     std::fs::create_dir_all(&tmp_dir)?;
-    let archive_path = tmp_dir.join("dot.tar.gz");
+    let archive_path = tmp_dir.join(&asset);
 
-    let progress = crate::ui::progress::DownloadProgress::new();
-    let mut cb = |done, total| progress.update(done, total);
-    let dl = crate::http::download(
-        &url,
-        &archive_path,
-        Some(&mut cb as &mut dyn FnMut(u64, Option<u64>)),
-    );
-    progress.finish();
+    let dl = crate::ui::progress::download(&url, &archive_path);
     if let Err(e) = dl {
         let _ = std::fs::remove_dir_all(&tmp_dir);
-        output::print_error(&format!("download failed: {e}\n  URL: {url}"));
+        output::print_error(&format!("download failed: {e:#}"));
         return Ok(());
     }
 
     let extract_dir = tmp_dir.join("extract");
+    output::print_step_start("Extracting", &asset);
     if let Err(e) = crate::archive::extract_tar_gz(&archive_path, &extract_dir, 0) {
         let _ = std::fs::remove_dir_all(&tmp_dir);
         output::print_error(&format!("extract failed: {e}"));

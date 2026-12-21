@@ -1,6 +1,6 @@
 use crate::platform::{Arch, OperatingSystem};
 use crate::template::{render, TemplateContext};
-use crate::ui::{output, progress::DownloadProgress};
+use crate::ui::output;
 use anyhow::Context;
 use std::path::{Path, PathBuf};
 
@@ -96,15 +96,6 @@ fn verify_checksum(file_path: &Path, checksum_url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn download_with_progress(url: &str, dest: &Path) -> anyhow::Result<()> {
-    let progress = DownloadProgress::new();
-    let mut cb = |done, total| progress.update(done, total);
-    crate::http::download(url, dest, Some(&mut cb as &mut dyn FnMut(u64, Option<u64>)))
-        .with_context(|| format!("download {url}"))?;
-    progress.finish();
-    Ok(())
-}
-
 fn extract_archive(archive_path: &Path, dest_dir: &Path, strip: u32) -> anyhow::Result<()> {
     let p = archive_path.to_str().unwrap_or("");
     if crate::archive::is_tar_gz(archive_path) {
@@ -170,8 +161,7 @@ fn execute_github_release(
         .to_string();
     let archive_path = ctx.tmp_dir.join(&filename);
 
-    output::print_step_start("Downloading", &filename);
-    download_with_progress(&url, &archive_path)?;
+    crate::ui::progress::download(&url, &archive_path)?;
 
     if let Some(ref tmpl) = s.checksum_url_template {
         let csum_url = render(tmpl, &tctx)?;
@@ -206,8 +196,7 @@ fn execute_direct_binary(
     let filename = ctx.tool_id.clone();
     let tmp_bin = ctx.tmp_dir.join(&filename);
 
-    output::print_step_start("Downloading", &filename);
-    download_with_progress(&url, &tmp_bin)?;
+    crate::ui::progress::download(&url, &tmp_bin)?;
     install_binary(&tmp_bin, &ctx.tool_id, &ctx.bin_dir)?;
     Ok(())
 }
@@ -226,8 +215,7 @@ fn execute_hashicorp(
     let archive_name = format!("{}.zip", s.product);
     let archive_path = ctx.tmp_dir.join(&archive_name);
 
-    output::print_step_start("Downloading", &archive_name);
-    download_with_progress(&url, &archive_path)?;
+    crate::ui::progress::download(&url, &archive_path)?;
 
     let extract_dir = ctx.tmp_dir.join("extract");
     output::print_step_start("Extracting", &archive_name);
@@ -313,16 +301,6 @@ fn venv_cfg_python(cfg: &str) -> Option<String> {
     Some(format!("{}.{}", parts.next()?, parts.next()?))
 }
 
-/// `major.minor` of the `python3` on PATH.
-fn system_python_version() -> Option<String> {
-    let out = std::process::Command::new("python3")
-        .args(["-c", "import sys; print('%d.%d' % sys.version_info[:2])"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
 /// True if `site_packages` holds an installed distribution of `package`.
 fn has_dist(site_packages: &Path, package: &str) -> bool {
     // dist-info directories use the normalised name: lowercase, `-`/`.` as `_`.
@@ -342,26 +320,74 @@ fn has_dist(site_packages: &Path, package: &str) -> bool {
         })
 }
 
-/// True when an existing venv was built for a different Python than the one on
-/// PATH now (after an OS upgrade). Its installed packages are invisible to the new
-/// interpreter, so it has to be rebuilt rather than upgraded in place.
-fn venv_is_stale(install_dir: &Path, system_python: &str, package: &str) -> bool {
-    let Ok(cfg) = std::fs::read_to_string(install_dir.join("pyvenv.cfg")) else {
-        return false; // not a venv (or nothing there yet): nothing to rebuild
-    };
-    if venv_cfg_python(&cfg).is_some_and(|v| v != system_python) {
-        return true;
+/// `major.minor` of a Python interpreter (a command on PATH or a path).
+fn python_version_of(python: impl AsRef<std::ffi::OsStr>) -> Option<String> {
+    let out = std::process::Command::new(python)
+        .args(["-c", "import sys; print('%d.%d' % sys.version_info[:2])"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!v.is_empty()).then_some(v)
+}
+
+/// A Python interpreter that can host a tool's venv.
+#[derive(Debug, Clone, PartialEq)]
+struct PyInterp {
+    cmd: String,
+    version: String,
+}
+
+/// Oldest and newest `python3.X` looked for besides `python3`.
+const PY_MINOR_RANGE: std::ops::RangeInclusive<u32> = 9..=20;
+
+/// Interpreters to build a venv with, best first: the `python3` on PATH, then the
+/// other `python3.X` that are installed, newest first. A new CPython often ships
+/// before the native packages a tool pins have wheels for it (oci-cli pins
+/// crc32c and python-pkcs11 releases with no cp315 wheels), and an older
+/// interpreter installs those from wheels with no compiler.
+fn python_candidates() -> Vec<PyInterp> {
+    let mut out: Vec<PyInterp> = Vec::new();
+    if crate::util::find_in_path("python3").is_some() {
+        if let Some(version) = python_version_of("python3") {
+            out.push(PyInterp {
+                cmd: "python3".into(),
+                version,
+            });
+        }
     }
-    // An earlier run may already have rewritten pyvenv.cfg for the new Python while
-    // the tool itself stayed behind in lib/python<old>/site-packages.
-    let lib = install_dir.join("lib");
-    let current = lib.join(format!("python{system_python}"));
-    !has_dist(&current.join("site-packages"), package)
-        && std::fs::read_dir(&lib)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|e| e.path() != current && has_dist(&e.path().join("site-packages"), package))
+    for minor in PY_MINOR_RANGE.rev() {
+        let cmd = format!("python3.{minor}");
+        if out.iter().any(|p| p.version == format!("3.{minor}"))
+            || crate::util::find_in_path(&cmd).is_none()
+        {
+            continue;
+        }
+        if let Some(version) = python_version_of(&cmd) {
+            out.push(PyInterp { cmd, version });
+        }
+    }
+    out
+}
+
+/// True when an existing venv can be upgraded in place: its own interpreter still
+/// runs and is the version the venv was built for, and the tool's package is
+/// installed for that version. After an OS upgrade swaps `python3` the venv's
+/// interpreter changes under it and its packages become invisible, so it has to
+/// be rebuilt instead.
+fn venv_usable(install_dir: &Path, package: &str) -> bool {
+    let Ok(cfg) = std::fs::read_to_string(install_dir.join("pyvenv.cfg")) else {
+        return false;
+    };
+    let Some(built_for) = venv_cfg_python(&cfg) else {
+        return false;
+    };
+    python_version_of(install_dir.join("bin/python")).as_deref() == Some(built_for.as_str())
+        && has_dist(
+            &install_dir.join(format!("lib/python{built_for}/site-packages")),
+            package,
+        )
 }
 
 /// The few lines of pip output that explain a failure: error lines, de-duplicated,
@@ -414,6 +440,111 @@ fn wipe_venv(install_dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where the previous venv is kept while a new one is built at the real path.
+/// Venvs cannot be moved (script shebangs hold their absolute path), so the new
+/// one is built in place and the old one moved aside, then restored on failure.
+fn venv_backup_path(install_dir: &Path) -> PathBuf {
+    let name = install_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "venv".into());
+    install_dir.with_file_name(format!("{name}.dot-old"))
+}
+
+/// Recover from a run that was interrupted mid-rebuild: put the previous venv back
+/// unless the one at the real path works.
+fn recover_venv_backup(install_dir: &Path, package: &str) -> anyhow::Result<()> {
+    let backup = venv_backup_path(install_dir);
+    if !backup.exists() {
+        return Ok(());
+    }
+    if venv_usable(install_dir, package) {
+        wipe_venv(&backup)
+    } else {
+        wipe_venv(install_dir)?;
+        if !install_dir.exists() {
+            std::fs::rename(&backup, install_dir)
+                .with_context(|| format!("restore {}", backup.display()))?;
+        }
+        Ok(())
+    }
+}
+
+struct PipRun {
+    ok: bool,
+    log: String,
+}
+
+fn pip_install(install_dir: &Path, package: &str, binary_only: bool) -> anyhow::Result<PipRun> {
+    let mut args = vec![
+        "install",
+        "--upgrade",
+        "--disable-pip-version-check",
+        "--no-input",
+    ];
+    if binary_only {
+        args.push("--only-binary=:all:");
+    }
+    args.push(package);
+    // Capture pip's output: it can run to hundreds of lines (compiler invocations,
+    // build logs) that bury the actual error. Show a short summary on failure and
+    // keep the full log on disk.
+    let out = std::process::Command::new(install_dir.join("bin/pip"))
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("spawn pip install")?;
+    Ok(PipRun {
+        ok: out.status.success(),
+        log: format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    })
+}
+
+/// The entry points the tool must have once pip is done.
+fn venv_binaries(s: &crate::tool::PipVenvStrategy) -> impl Iterator<Item = &String> {
+    std::iter::once(&s.binary_name).chain(&s.extra_binaries)
+}
+
+fn missing_venv_binaries(s: &crate::tool::PipVenvStrategy, install_dir: &Path) -> Vec<String> {
+    venv_binaries(s)
+        .filter(|b| !install_dir.join("bin").join(b).is_file())
+        .cloned()
+        .collect()
+}
+
+fn link_venv_binaries(
+    s: &crate::tool::PipVenvStrategy,
+    install_dir: &Path,
+    bin_dir: &Path,
+) -> anyhow::Result<()> {
+    std::fs::create_dir_all(bin_dir)?;
+    for name in venv_binaries(s) {
+        let src = install_dir.join("bin").join(name);
+        let dst = bin_dir.join(name);
+        let _ = std::fs::remove_file(&dst);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&src, &dst)?;
+    }
+    Ok(())
+}
+
+fn print_pip_failure(text: &str) {
+    for line in summarize_pip_failure(text) {
+        output::print_detail(&format!("  {line}"));
+    }
+}
+
+fn build_failed(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("failed to build")
+        || lower.contains("failed building wheel")
+        || lower.contains("fatal error")
+}
+
 fn execute_pip_venv(s: &crate::tool::PipVenvStrategy, ctx: &InstallContext) -> anyhow::Result<()> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/root"));
     let install_dir = if s.install_dir_rel.starts_with("~/") {
@@ -422,95 +553,194 @@ fn execute_pip_venv(s: &crate::tool::PipVenvStrategy, ctx: &InstallContext) -> a
         PathBuf::from(&s.install_dir_rel)
     };
 
-    if crate::util::find_in_path("python3").is_none() {
+    let candidates = python_candidates();
+    if candidates.is_empty() {
         output::print_detail(&format!("python3 is required: {}", python3_install_hint()));
         anyhow::bail!(crate::error::DotError::PythonNotFound);
     }
 
-    let stale =
-        system_python_version().is_some_and(|py| venv_is_stale(&install_dir, &py, &s.package));
-    if ctx.clean || stale {
-        output::print_detail(if stale {
-            "venv was built for a different Python: rebuilding it"
-        } else {
+    recover_venv_backup(&install_dir, &s.package)?;
+
+    // Upgrade a working venv in place. pip builds everything before it removes
+    // anything, so a failure here leaves the installed version as it was.
+    if !ctx.clean && venv_usable(&install_dir, &s.package) {
+        output::print_step_start("pip install", &s.package);
+        let run = pip_install(&install_dir, &s.package, false)?;
+        if run.ok && missing_venv_binaries(s, &install_dir).is_empty() {
+            return link_venv_binaries(s, &install_dir, &ctx.bin_dir);
+        }
+        output::print_detail("upgrading the venv in place failed: rebuilding it");
+    } else if install_dir.join("pyvenv.cfg").is_file() {
+        output::print_detail(if ctx.clean {
             "--force: rebuilding the venv from scratch"
+        } else {
+            "venv is not usable (built for another Python, or incomplete): rebuilding it"
         });
-        wipe_venv(&install_dir)?;
     }
 
-    output::print_step_start("Venv", install_dir.to_str().unwrap_or(""));
-    let venv_status = std::process::Command::new("python3")
-        .args(["-m", "venv", install_dir.to_str().unwrap_or("")])
-        .status()
-        .context("spawn python3 -m venv")?;
-    if !venv_status.success() {
+    rebuild_venv(s, ctx, &install_dir, &candidates)?;
+    link_venv_binaries(s, &install_dir, &ctx.bin_dir)
+}
+
+/// Build a fresh venv at `install_dir`, keeping the previous one aside until the
+/// new one works. Wheels only first, on every interpreter (no compiler needed),
+/// then source builds. On failure the previous venv is put back untouched.
+fn rebuild_venv(
+    s: &crate::tool::PipVenvStrategy,
+    ctx: &InstallContext,
+    install_dir: &Path,
+    candidates: &[PyInterp],
+) -> anyhow::Result<()> {
+    let backup = venv_backup_path(install_dir);
+    if install_dir.exists() {
+        wipe_venv(&backup)?;
+        if backup.exists() {
+            anyhow::bail!("{} is in the way: remove it and retry", backup.display());
+        }
+        std::fs::rename(install_dir, &backup)
+            .with_context(|| format!("move {} aside", install_dir.display()))?;
+    }
+    let restore = || {
+        let _ = std::fs::remove_dir_all(install_dir);
+        if backup.exists() {
+            if let Err(e) = std::fs::rename(&backup, install_dir) {
+                output::print_detail(&format!(
+                    "could not restore the previous venv from {}: {e}",
+                    backup.display()
+                ));
+            }
+        }
+    };
+
+    let system = &candidates[0];
+    let attempts = candidates
+        .iter()
+        .map(|p| (p, true))
+        .chain(candidates.iter().map(|p| (p, false)));
+    let mut log = String::new();
+    let mut summary: Option<String> = None;
+    let mut any_venv = false;
+
+    for (py, binary_only) in attempts {
+        let how = if binary_only {
+            "wheels only"
+        } else {
+            "building from source"
+        };
+        output::print_step_start(
+            "Venv",
+            &format!("{} ({}, {how})", install_dir.display(), py.cmd),
+        );
+        let venv_ok = std::process::Command::new(&py.cmd)
+            .args(["-m", "venv", "--clear"])
+            .arg(install_dir)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|st| st.success());
+        if !venv_ok {
+            log.push_str(&format!("==> {} -m venv failed\n\n", py.cmd));
+            continue;
+        }
+        any_venv = true;
+
+        output::print_step_start("pip install", &s.package);
+        let run = match pip_install(install_dir, &s.package, binary_only) {
+            Ok(r) => r,
+            Err(e) => {
+                restore();
+                return Err(e);
+            }
+        };
+        log.push_str(&format!(
+            "==> {} ({}), {how}\n{}\n",
+            py.cmd, py.version, run.log
+        ));
+        if !run.ok {
+            // Keep the source-build failure on the default Python: it names the
+            // package that has no wheel, which is the useful part.
+            if !binary_only && (summary.is_none() || py == system) {
+                summary = Some(run.log);
+            }
+            continue;
+        }
+
+        let missing = missing_venv_binaries(s, install_dir);
+        if !missing.is_empty() {
+            restore();
+            output::print_detail(&format!(
+                "pip installed {} but it has no {} entry point",
+                s.package,
+                missing.join(", ")
+            ));
+            anyhow::bail!(crate::error::DotError::PipInstallFailed);
+        }
+        if py != system {
+            output::print_detail(&format!(
+                "using {} ({}): {} does not install on Python {} without building from source",
+                py.cmd, py.version, s.package, system.version
+            ));
+        }
+        if backup.exists() {
+            wipe_venv(&backup)?;
+        }
+        return Ok(());
+    }
+
+    restore();
+    if !any_venv {
         output::print_detail(&format!(
             "python3-venv is required: {}",
             python3_install_hint()
         ));
         anyhow::bail!(crate::error::DotError::VenvCreationFailed);
     }
-
-    let pip = install_dir.join("bin/pip");
-    output::print_step_start("pip install", &s.package);
-    // Capture pip's output: it can run to hundreds of lines (compiler invocations,
-    // build logs) that bury the actual error. Show a short summary on failure and
-    // keep the full log on disk.
-    let pip_out = std::process::Command::new(&pip)
-        .args([
-            "install",
-            "--upgrade",
-            "--disable-pip-version-check",
-            "--no-input",
-            &s.package,
-        ])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .context("spawn pip install")?;
-    if !pip_out.status.success() {
-        let text = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&pip_out.stdout),
-            String::from_utf8_lossy(&pip_out.stderr)
-        );
-        output::print_detail("pip install failed:");
-        for line in summarize_pip_failure(&text) {
-            output::print_detail(&format!("  {line}"));
-        }
-        if let Some(log) = write_pip_log(&ctx.tool_id, &text) {
-            output::print_detail(&format!("full pip output: {}", log.display()));
-        }
-        let lower = text.to_lowercase();
-        if lower.contains("failed to build")
-            || lower.contains("failed building wheel")
-            || lower.contains("fatal error")
-        {
-            output::print_detail(&format!(
-                "a package failed to build: install the Python headers and a C compiler: {}",
-                python_devel_hint()
-            ));
-        }
-        anyhow::bail!(crate::error::DotError::PipInstallFailed);
+    let tried: Vec<String> = candidates
+        .iter()
+        .map(|p| format!("{} ({})", p.cmd, p.version))
+        .collect();
+    output::print_detail(&format!("pip install failed with {}:", tried.join(", ")));
+    print_pip_failure(summary.as_deref().unwrap_or(&log));
+    if let Some(path) = write_pip_log(&ctx.tool_id, &log) {
+        output::print_detail(&format!("full pip output: {}", path.display()));
     }
-
-    std::fs::create_dir_all(&ctx.bin_dir)?;
-
-    // Symlink primary binary
-    let src = install_dir.join("bin").join(&s.binary_name);
-    let dst = ctx.bin_dir.join(&s.binary_name);
-    let _ = std::fs::remove_file(&dst);
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&src, &dst)?;
-
-    // Symlink extra binaries
-    for extra in &s.extra_binaries {
-        let extra_src = install_dir.join("bin").join(extra);
-        let extra_dst = ctx.bin_dir.join(extra);
-        let _ = std::fs::remove_file(&extra_dst);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&extra_src, &extra_dst)?;
+    if backup_restored(install_dir) {
+        output::print_detail("the previous install was kept");
     }
-    Ok(())
+    if summary.as_deref().is_some_and(build_failed) {
+        output::print_detail(&format!(
+            "a dependency has no prebuilt wheel for Python {} and needs a C compiler to build",
+            system.version
+        ));
+        output::print_detail(&format!(
+            "  either install an older Python ({}) and retry, dot picks it up",
+            older_python_hint(&system.version)
+        ));
+        output::print_detail(&format!(
+            "  or install the headers and a compiler: {}",
+            python_devel_hint()
+        ));
+    }
+    anyhow::bail!(crate::error::DotError::PipInstallFailed)
+}
+
+fn backup_restored(install_dir: &Path) -> bool {
+    install_dir.join("pyvenv.cfg").is_file()
+}
+
+/// How to install the Python one minor release older than `version`.
+fn older_python_hint(version: &str) -> String {
+    use crate::platform::PackageManager;
+    let older = version
+        .split_once('.')
+        .and_then(|(_, m)| m.parse::<u32>().ok())
+        .map(|m| format!("3.{}", m.saturating_sub(1)))
+        .unwrap_or_else(|| "3.x".into());
+    match PackageManager::detect() {
+        PackageManager::Dnf | PackageManager::Yum => format!("sudo dnf install python{older}"),
+        PackageManager::Brew => format!("brew install python@{older}"),
+        PackageManager::Apt => format!("sudo apt install python{older} python{older}-venv"),
+        _ => format!("python{older}"),
+    }
 }
 
 fn node_install_hint() -> &'static str {
@@ -617,8 +847,7 @@ fn execute_tarball(s: &crate::tool::TarballStrategy, ctx: &InstallContext) -> an
         .to_string();
     let archive_path = ctx.tmp_dir.join(&filename);
 
-    output::print_step_start("Downloading", &filename);
-    download_with_progress(&url, &archive_path)?;
+    crate::ui::progress::download(&url, &archive_path)?;
 
     // For sdk_dir installs, extract inside ~/.local/opt so rename is same-filesystem.
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/root"));
@@ -707,8 +936,7 @@ fn execute_script_installer(
         .to_string();
     let installer_path = ctx.tmp_dir.join(&installer_name);
 
-    output::print_step_start("Downloading", &installer_name);
-    download_with_progress(&url, &installer_path)?;
+    crate::ui::progress::download(&url, &installer_path)?;
 
     #[cfg(unix)]
     {
@@ -791,28 +1019,165 @@ mod tests {
         assert_eq!(venv_cfg_python("home = /usr/bin\n"), None);
     }
 
+    /// A fake `python3.X` for `rebuild_venv`: `-m venv --clear DIR` lays out a venv
+    /// whose `bin/pip` installs `mypkg` (creating `bin/mytool`) only when allowed:
+    /// from wheels when `wheels`, from source when `source`.
+    fn fake_python(dir: &Path, version: &str, wheels: bool, source: bool) -> PyInterp {
+        use std::os::unix::fs::PermissionsExt;
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$1" = "-c" ]; then echo {version}; exit 0; fi
+venv="$4"
+rm -rf "$venv"; mkdir -p "$venv/bin"
+echo "version = {version}.1" > "$venv/pyvenv.cfg"
+printf '#!/bin/sh\necho {version}\n' > "$venv/bin/python"
+cat > "$venv/bin/pip" <<'PIP'
+#!/bin/sh
+case "$*" in *only-binary*) ok={wheels} ;; *) ok={source} ;; esac
+if [ "$ok" != true ]; then echo "ERROR: Failed to build crc32c"; exit 1; fi
+d="$(dirname "$0")/.."
+mkdir -p "$d/lib/python{version}/site-packages/mypkg-1.0.dist-info"
+printf '#!/bin/sh\n' > "$d/bin/mytool"; chmod +x "$d/bin/mytool"
+PIP
+chmod +x "$venv/bin/python" "$venv/bin/pip"
+"#
+        );
+        let path = dir.join(format!("python{version}"));
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        PyInterp {
+            cmd: path.to_string_lossy().into_owned(),
+            version: version.to_string(),
+        }
+    }
+
+    fn fake_strategy() -> crate::tool::PipVenvStrategy {
+        crate::tool::PipVenvStrategy {
+            package: "mypkg".into(),
+            install_dir_rel: String::new(),
+            binary_name: "mytool".into(),
+            extra_binaries: vec![],
+        }
+    }
+
+    fn fake_ctx(tmp: &Path) -> InstallContext {
+        InstallContext {
+            tool_id: "dot-test-mytool".into(),
+            version: "1.0".into(),
+            os: OperatingSystem::current(),
+            arch: Arch::current(),
+            bin_dir: tmp.join("bin"),
+            tmp_dir: tmp.join("tmp"),
+            clean: false,
+        }
+    }
+
+    /// An old venv, as dot built it, holding `marker` so tests can tell it apart.
+    fn old_venv(dir: &Path) {
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("pyvenv.cfg"), "version = 3.14.2\n").unwrap();
+        std::fs::write(dir.join("marker"), "old").unwrap();
+    }
+
     #[test]
-    fn venv_is_stale_detects_python_upgrade() {
+    fn venv_usable_needs_matching_python_and_package() {
         let tmp = TempDir::new().unwrap();
         let venv = tmp.path().join("v");
-        // Not a venv yet: never stale.
-        assert!(!venv_is_stale(&venv, "3.15", "oci-cli"));
-        let old = venv.join("lib/python3.14/site-packages");
-        std::fs::create_dir_all(old.join("oci_cli-3.97.1.dist-info")).unwrap();
-        std::fs::create_dir_all(old.join("pip-26.1.2.dist-info")).unwrap();
-        std::fs::write(venv.join("pyvenv.cfg"), "version = 3.14.2\n").unwrap();
-        // Same Python: fine.
-        assert!(!venv_is_stale(&venv, "3.14", "oci-cli"));
-        // Config says an older Python than PATH has.
-        assert!(venv_is_stale(&venv, "3.15", "oci-cli"));
-        // Config already rewritten, a fresh venv holds only pip, the tool is stranded.
+        assert!(!venv_usable(&venv, "mypkg"));
+        let py = fake_python(tmp.path(), "3.14", true, true);
+        std::process::Command::new(&py.cmd)
+            .args(["-m", "venv", "--clear"])
+            .arg(&venv)
+            .status()
+            .unwrap();
+        // A fresh venv holds only pip: not usable yet.
+        assert!(!venv_usable(&venv, "mypkg"));
+        std::process::Command::new(venv.join("bin/pip"))
+            .args(["install", "mypkg"])
+            .status()
+            .unwrap();
+        assert!(venv_usable(&venv, "mypkg"));
+        // The OS swapped the interpreter under the venv: no longer usable.
+        std::fs::write(venv.join("pyvenv.cfg"), "version = 3.13.9\n").unwrap();
+        assert!(!venv_usable(&venv, "mypkg"));
+    }
+
+    #[test]
+    fn rebuild_falls_back_to_older_python_with_wheels() {
+        let tmp = TempDir::new().unwrap();
+        let venv = tmp.path().join("opt/mytool");
+        old_venv(&venv);
+        let candidates = vec![
+            fake_python(tmp.path(), "3.15", false, false),
+            fake_python(tmp.path(), "3.14", true, true),
+        ];
+        rebuild_venv(&fake_strategy(), &fake_ctx(tmp.path()), &venv, &candidates).unwrap();
+        assert!(venv.join("bin/mytool").is_file());
+        assert!(std::fs::read_to_string(venv.join("pyvenv.cfg"))
+            .unwrap()
+            .contains("3.14"));
+        assert!(!venv_backup_path(&venv).exists());
+    }
+
+    #[test]
+    fn rebuild_prefers_wheels_over_a_source_build() {
+        let tmp = TempDir::new().unwrap();
+        let venv = tmp.path().join("opt/mytool");
+        // The default Python could build from source, but 3.14 has wheels: take those.
+        let candidates = vec![
+            fake_python(tmp.path(), "3.15", false, true),
+            fake_python(tmp.path(), "3.14", true, true),
+        ];
+        rebuild_venv(&fake_strategy(), &fake_ctx(tmp.path()), &venv, &candidates).unwrap();
+        assert!(std::fs::read_to_string(venv.join("pyvenv.cfg"))
+            .unwrap()
+            .contains("3.14"));
+    }
+
+    #[test]
+    fn rebuild_failure_restores_the_previous_venv() {
+        let tmp = TempDir::new().unwrap();
+        let venv = tmp.path().join("opt/mytool");
+        old_venv(&venv);
+        let candidates = vec![fake_python(tmp.path(), "3.15", false, false)];
+        let err = rebuild_venv(&fake_strategy(), &fake_ctx(tmp.path()), &venv, &candidates);
+        assert!(err.is_err());
+        assert_eq!(std::fs::read_to_string(venv.join("marker")).unwrap(), "old");
+        assert!(!venv_backup_path(&venv).exists());
+        if let Some(log) = dirs::cache_dir().map(|d| d.join("dot/dot-test-mytool-pip.log")) {
+            let _ = std::fs::remove_file(log);
+        }
+    }
+
+    #[test]
+    fn rebuild_failure_on_fresh_install_leaves_nothing() {
+        let tmp = TempDir::new().unwrap();
+        let venv = tmp.path().join("opt/mytool");
+        let candidates = vec![fake_python(tmp.path(), "3.15", false, false)];
+        assert!(rebuild_venv(&fake_strategy(), &fake_ctx(tmp.path()), &venv, &candidates).is_err());
+        assert!(!venv.exists());
+        if let Some(log) = dirs::cache_dir().map(|d| d.join("dot/dot-test-mytool-pip.log")) {
+            let _ = std::fs::remove_file(log);
+        }
+    }
+
+    #[test]
+    fn recover_puts_back_a_backup_left_by_an_interrupted_rebuild() {
+        let tmp = TempDir::new().unwrap();
+        let venv = tmp.path().join("opt/mytool");
+        old_venv(&venv_backup_path(&venv));
+        // Half-built venv at the real path.
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
         std::fs::write(venv.join("pyvenv.cfg"), "version = 3.15.2\n").unwrap();
-        let new = venv.join("lib/python3.15/site-packages");
-        std::fs::create_dir_all(new.join("pip-26.1.2.dist-info")).unwrap();
-        assert!(venv_is_stale(&venv, "3.15", "oci-cli"));
-        // Once the tool is installed for the current Python it is healthy again.
-        std::fs::create_dir_all(new.join("oci_cli-3.97.1.dist-info")).unwrap();
-        assert!(!venv_is_stale(&venv, "3.15", "oci-cli"));
+        recover_venv_backup(&venv, "mypkg").unwrap();
+        assert_eq!(std::fs::read_to_string(venv.join("marker")).unwrap(), "old");
+        assert!(!venv_backup_path(&venv).exists());
+    }
+
+    #[test]
+    fn venv_backup_path_is_a_sibling() {
+        let p = venv_backup_path(Path::new("/home/u/.local/opt/oci-cli"));
+        assert_eq!(p, Path::new("/home/u/.local/opt/oci-cli.dot-old"));
     }
 
     #[test]
