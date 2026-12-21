@@ -25,7 +25,12 @@ jobs:
         include:
           - os: ubuntu-latest
             targets: "x86_64-unknown-linux-musl aarch64-unknown-linux-musl"
-          - os: macos-latest
+          # Intel runner: both Mac targets are cross-compiled with
+          # `cargo build --target`, so the host arch does not matter, and the
+          # arm64 (macos-latest) pool ran out of capacity for the v0.9.1 release.
+          # macos-15-intel is the last Intel image; GitHub retires it in fall
+          # 2027, so move back to macos-latest before then.
+          - os: macos-15-intel
             targets: "aarch64-apple-darwin x86_64-apple-darwin"
 
     steps:
