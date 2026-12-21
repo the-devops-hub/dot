@@ -97,7 +97,17 @@ pub fn run(args: &InfoArgs, state: &State, tools: &[Tool]) -> anyhow::Result<()>
             e.version.clone()
         };
         eprintln!("  {}    {version_str}", bold_label("Installed:"));
-        eprintln!("  {}       {}", bold_label("Binary:"), bin_path.display());
+        if crate::tool::locate_binary(&t.id, Some(t)).is_some() {
+            eprintln!("  {}       {}", bold_label("Binary:"), bin_path.display());
+        } else {
+            let missing = format!("missing - run: dot install {} --force", t.id);
+            let missing = if colored {
+                style(missing).red().bold().to_string()
+            } else {
+                missing
+            };
+            eprintln!("  {}       {missing}", bold_label("Binary:"));
+        }
 
         if !e.installed_at.is_empty() {
             let date = output::fmt_timestamp(&e.installed_at);
@@ -187,7 +197,11 @@ fn record(t: &Tool, state: &State) -> serde_json::Value {
         "homepage": t.homepage,
         "groups": t.groups.iter().map(|g| g.name()).collect::<Vec<_>>(),
         "aliases": t.aliases,
-        "status": if entry.is_some() { "installed" } else { "not_installed" },
+        "status": match entry {
+            None => "not_installed",
+            Some(_) if crate::tool::locate_binary(&t.id, Some(t)).is_none() => "broken",
+            Some(_) => "installed",
+        },
         "version": entry.map(|e| e.version.as_str()),
         "latest": latest,
         "outdated": outdated,

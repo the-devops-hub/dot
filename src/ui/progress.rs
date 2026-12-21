@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 const UPDATE_INTERVAL: Duration = Duration::from_millis(50);
 
-pub struct DownloadProgress {
+struct DownloadProgress {
     term: Term,
     active: bool,
     rich: bool,
@@ -16,7 +16,7 @@ pub struct DownloadProgress {
 }
 
 impl DownloadProgress {
-    pub fn new() -> Self {
+    fn new() -> Self {
         let term = Term::stderr();
         let active = term.is_term();
         let rich = get_render_mode() == RenderMode::Rich;
@@ -31,7 +31,7 @@ impl DownloadProgress {
         }
     }
 
-    pub fn update(&self, done: u64, total: Option<u64>) {
+    fn update(&self, done: u64, total: Option<u64>) {
         self.last_done.set(done);
         self.last_total.set(total);
         if !self.active {
@@ -50,7 +50,7 @@ impl DownloadProgress {
         let _ = self.term.write_str(&line);
     }
 
-    pub fn finish(&self) {
+    fn finish(&self) {
         if !self.active {
             return;
         }
@@ -82,13 +82,33 @@ impl Drop for DownloadProgress {
     }
 }
 
+/// Download `url` to `dest` with a progress line on stderr. Every command that
+/// downloads goes through here, so all downloads look the same. On failure the
+/// partial line is cleared (by `Drop`) instead of being drawn as finished.
+pub fn download(url: &str, dest: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let progress = DownloadProgress::new();
+    let mut cb = |done, total| progress.update(done, total);
+    crate::http::download(url, dest, Some(&mut cb as &mut dyn FnMut(u64, Option<u64>)))
+        .with_context(|| format!("download {url}"))?;
+    progress.finish();
+    Ok(())
+}
+
 /// Speed is only shown once there's enough data for it to mean something.
 const MIN_ELAPSED_FOR_RATE: Duration = Duration::from_millis(300);
 
+/// Widest bar drawn; narrower terminals get a shorter one.
+const MAX_BAR: usize = 30;
+/// Widest size string `fmt_in_unit` makes (`1023.9 MB`).
+const SIZE_W: usize = 9;
+
 /// One progress line, e.g.
-///   `   4.1 MB / 14.8 MB  ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬   27%   8.2 MB/s    1s left`
-///   `  14.8 MB / 14.8 MB  ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬  100%   9.1 MB/s  in 1.6s`
-/// Every field has a fixed width while the download runs, so nothing shifts.
+///   `  ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬   27%     4.1 MB / 14.8 MB     8.2 MB/s    1s left`
+///   `  ▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬  100%    14.8 MB / 14.8 MB     9.1 MB/s  in 1.6s`
+/// The bar comes first and every field after it has a fixed width, so the bar
+/// starts in the same column and has the same length for every download,
+/// whatever the file size, and nothing shifts while one runs.
 /// The rich bar uses `▬`, which is one cell wide in every terminal (unlike
 /// `━`/`░`, which some terminals draw two cells wide, wrapping the line).
 fn render_line(
@@ -102,43 +122,53 @@ fn render_line(
     let secs = elapsed.as_secs_f64();
     let rate = (elapsed >= MIN_ELAPSED_FOR_RATE && done > 0).then(|| done as f64 / secs);
     let rate_str = rate
-        .map(|r| format!("{:>8}/s", fmt_bytes(r as u64)))
-        .unwrap_or_else(|| " ".repeat(10));
+        .map(|r| format!("{}/s", fmt_bytes(r as u64)))
+        .unwrap_or_default();
+    let total = total.filter(|&t| t > 0);
 
-    let Some(total) = total.filter(|&t| t > 0) else {
-        let mut line = format!("  {} downloaded", fmt_bytes(done));
-        if rate.is_some() {
-            line.push_str(&format!("  {}", rate_str.trim_start()));
-        }
-        return line;
+    let (pct, sizes) = match total {
+        Some(t) => (
+            ((done as f64 / t as f64) * 100.0).min(100.0) as u32,
+            format!(
+                "{:>SIZE_W$} / {:<SIZE_W$}",
+                fmt_in_unit(done, t),
+                fmt_in_unit(t, t)
+            ),
+        ),
+        None => (
+            0,
+            format!("{:>SIZE_W$} / {:<SIZE_W$}", fmt_bytes(done), "?"),
+        ),
     };
-
-    let pct = ((done as f64 / total as f64) * 100.0).min(100.0) as u32;
-    let total_str = fmt_in_unit(total, total);
-    let done_str = fmt_in_unit(done, total);
-    let prefix = format!("  {done_str:>w$} / {total_str}  ", w = total_str.len());
-
+    let pct_str = if total.is_some() {
+        format!("{pct:>3}%")
+    } else {
+        "    ".to_string()
+    };
     let tail = if finished {
         format!("in {}", fmt_duration(secs))
     } else {
-        match rate {
-            Some(r) if r > 0.0 => {
-                let left = total.saturating_sub(done) as f64 / r;
-                format!("{} left", fmt_duration(left))
+        match (rate, total) {
+            (Some(r), Some(t)) if r > 0.0 => {
+                format!("{} left", fmt_duration(t.saturating_sub(done) as f64 / r))
             }
             _ => String::new(),
         }
     };
-    let suffix = format!("  {pct:>3}%  {rate_str}  {tail:>9}");
-    let suffix = suffix.trim_end();
+    let fields = format!("  {pct_str}  {sizes}  {rate_str:>11}  {tail:>9}");
 
-    let avail = term_width.saturating_sub(prefix.len() + suffix.len());
-    let bar_w = avail.min(30);
+    // Size the bar from the full fixed-width field text (not the trimmed line),
+    // so it is the same length on every line in a given terminal.
+    let bar_w = term_width.saturating_sub(2 + fields.len()).min(MAX_BAR);
     if bar_w <= 2 {
         // Narrow terminal: drop the bar, keep the numbers.
-        return format!("{prefix}{}", suffix.trim_start());
+        return format!("  {}", fields.trim()).trim_end().to_string();
     }
-    let filled = (pct as usize * bar_w / 100).min(bar_w);
+    let filled = if total.is_some() {
+        (pct as usize * bar_w / 100).min(bar_w)
+    } else {
+        0
+    };
     let empty = bar_w - filled;
     let bar = if rich {
         format!(
@@ -151,7 +181,7 @@ fn render_line(
     } else {
         format!("[{}{}]", "#".repeat(filled), "-".repeat(empty))
     };
-    format!("{prefix}{bar}{suffix}")
+    format!("  {bar}{fields}").trim_end().to_string()
 }
 
 /// `bytes` in the unit `reference` would be shown in, so `done` and `total`
@@ -214,7 +244,8 @@ mod tests {
     #[test]
     fn render_line_with_known_total() {
         let line = render_line(512 * 1024, Some(1024 * 1024), NO_TIME, false, 80, false);
-        assert!(line.starts_with("  0.5 MB / 1.0 MB  ["), "got: {line}");
+        assert!(line.starts_with("  ["), "got: {line}");
+        assert!(line.contains("0.5 MB / 1.0 MB"), "got: {line}");
         assert!(line.contains(" 50%"), "got: {line}");
     }
 
@@ -232,6 +263,37 @@ mod tests {
         for l in &lines {
             assert_eq!(bar_at(l), bar_at(&lines[0]), "bar moved: {l:?}");
         }
+    }
+
+    #[test]
+    fn render_line_layout_is_the_same_for_any_file_size() {
+        // Downloads of very different sizes, one after another (as in `dot
+        // upgrade`): the bar, the percentage and the speed must line up.
+        let t = Duration::from_secs(2);
+        let kb = 1024u64;
+        let lines: Vec<String> = [
+            (300, 900),
+            (400 * kb, 900 * kb),
+            (4 * kb * kb, 15 * kb * kb),
+            (900 * kb * kb, 1000 * kb * kb),
+            (2 * kb * kb * kb, 3 * kb * kb * kb),
+        ]
+        .iter()
+        .map(|&(d, total)| render_line(d, Some(total), t, false, 120, false))
+        .collect();
+        let col = |s: &str, c: char| s.find(c).unwrap();
+        for l in &lines {
+            assert_eq!(
+                col(l, ']'),
+                col(&lines[0], ']'),
+                "bar length differs: {l:?}"
+            );
+            assert_eq!(col(l, '%'), col(&lines[0], '%'), "percent moved: {l:?}");
+            assert_eq!(col(l, '/'), col(&lines[0], '/'), "sizes moved: {l:?}");
+        }
+        // Finished lines keep the same layout as running ones.
+        let done = render_line(900, Some(900), t, true, 120, false);
+        assert_eq!(col(&done, ']'), col(&lines[0], ']'), "got: {done:?}");
     }
 
     #[test]
@@ -282,13 +344,13 @@ mod tests {
     #[test]
     fn render_line_without_total() {
         let line = render_line(2 * 1024 * 1024, None, NO_TIME, false, 80, false);
-        assert!(line.contains("2.0 MB downloaded"), "got: {line}");
+        assert!(line.contains("2.0 MB / ?"), "got: {line}");
     }
 
     #[test]
     fn render_line_zero_total_falls_back() {
         let line = render_line(4096, Some(0), NO_TIME, false, 80, false);
-        assert!(line.contains("downloaded"), "got: {line}");
+        assert!(line.contains("4.0 KB / ?"), "got: {line}");
     }
 
     #[test]
