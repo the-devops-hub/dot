@@ -1,3 +1,4 @@
+use crate::error::DotError;
 use crate::install::InstallContext;
 use crate::platform::{Arch, OperatingSystem, PackageManager, Shell};
 use crate::shell as shell_mod;
@@ -99,7 +100,7 @@ pub enum InstallOutcome {
     /// Nothing to do: already current, pinned, or already on PATH.
     Skipped,
     /// The install was attempted or refused and did not happen: unknown
-    /// tool, no graphical display, brew failure.
+    /// tool, no graphical display, brew failure, version lookup failure.
     Failed,
 }
 
@@ -199,6 +200,21 @@ pub fn run_post_commands(commands: &[String], version: &str) {
     }
 }
 
+/// The resolved upstream version, or "latest" if the lookup failed. When
+/// `needs_exact` is set "latest" would not work, so the error is returned.
+fn version_or_latest(
+    resolved: Result<String, DotError>,
+    needs_exact: bool,
+) -> Result<String, DotError> {
+    match resolved {
+        Err(e) if !needs_exact => {
+            eprintln!("Warning: could not fetch version ({e}), using 'latest'");
+            Ok("latest".to_string())
+        }
+        other => other,
+    }
+}
+
 pub fn install_tool(
     id: &str,
     version_arg: Option<&str>,
@@ -245,24 +261,6 @@ pub fn install_tool(
         None
     };
 
-    let resolve_upstream_version = || match tool.version_source.resolve() {
-        Ok(v) => v,
-        Err(_) => {
-            eprintln!("Warning: could not fetch version (VersionFetchFailed), using 'latest'");
-            "latest".to_string()
-        }
-    };
-
-    // Resolve version
-    let version = if let Some(v) = version_arg {
-        v.to_string()
-    } else if let Some((pm, pkg)) = &sys_pkg_name {
-        pm.candidate_version(pkg)
-            .unwrap_or_else(resolve_upstream_version)
-    } else {
-        resolve_upstream_version()
-    };
-
     // Skip pinned unless forced
     if !force && version_arg.is_none() && state.is_pinned(&tool.id) {
         let pinned_ver = state.get_version(&tool.id).unwrap_or("pinned");
@@ -273,6 +271,37 @@ pub fn install_tool(
         eprintln!("  To upgrade anyway: dot install {} --force", tool.id);
         return Ok(InstallOutcome::Skipped);
     }
+
+    // Brew picks its own version, so only a direct HashiCorp download needs an
+    // exact one: its URL embeds the version and has no "latest" alias.
+    let use_brew = tool.brew_formula.is_some() && PackageManager::Brew.is_available();
+    let needs_exact_version =
+        !use_brew && matches!(strategy, crate::tool::InstallStrategy::HashicorpRelease(_));
+
+    // Resolve version
+    let version = if let Some(v) = version_arg {
+        v.to_string()
+    } else if let Some(v) = sys_pkg_name
+        .as_ref()
+        .and_then(|(pm, pkg)| pm.candidate_version(pkg))
+    {
+        v
+    } else {
+        match version_or_latest(tool.version_source.resolve(), needs_exact_version) {
+            Ok(v) => v,
+            Err(e) => {
+                output::print_error(&format!(
+                    "could not fetch the latest {} version: {e}",
+                    tool.name
+                ));
+                eprintln!(
+                    "  To install a specific version: dot install {} --version <VERSION>",
+                    tool.id
+                );
+                return Ok(InstallOutcome::Failed);
+            }
+        }
+    };
 
     // Check for system install conflict. For system_package tools, only warn if
     // the package manager doesn't already own this package - if it does, whatever
@@ -327,7 +356,7 @@ pub fn install_tool(
     // Brew path: preferred when available and tool has a formula
     let mut used_brew = false;
     if let Some(ref formula) = tool.brew_formula {
-        if PackageManager::Brew.is_available() {
+        if use_brew {
             output::print_step(formula, false, "");
             if let Err(e) = brew_install(formula, force) {
                 output::print_error(&format!("brew install failed: {e}"));
@@ -683,6 +712,26 @@ fn closest_tool<'a>(query: &str, tools: &'a [Tool]) -> Option<&'a str> {
 mod tests {
     use super::*;
     use crate::platform::Shell;
+
+    #[test]
+    fn version_lookup_failure_falls_back_to_latest_by_default() {
+        let v = version_or_latest(Err(DotError::VersionFetchFailed), false);
+        assert_eq!(v.unwrap(), "latest");
+    }
+
+    #[test]
+    fn version_lookup_failure_is_an_error_when_exact_version_needed() {
+        let v = version_or_latest(Err(DotError::VersionFetchFailed), true);
+        assert!(matches!(v, Err(DotError::VersionFetchFailed)));
+    }
+
+    #[test]
+    fn resolved_version_is_used_as_is() {
+        for needs_exact in [true, false] {
+            let v = version_or_latest(Ok("1.17.3".to_string()), needs_exact);
+            assert_eq!(v.unwrap(), "1.17.3");
+        }
+    }
 
     #[test]
     fn guarded_completion_fish_wraps_with_command_q() {

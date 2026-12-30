@@ -108,7 +108,7 @@ pub enum VersionSource {
 const GITHUB_API_RELEASES: &str = "https://api.github.com/repos/{}/releases";
 const GITHUB_API_TAGS: &str = "https://api.github.com/repos/{}/tags";
 const GITLAB_API_RELEASES: &str = "https://gitlab.com/api/v4/projects/{}/releases?per_page=20";
-const HASHICORP_CHECKPOINT: &str = "https://checkpoint-api.hashicorp.com/v1/check/{}";
+const HASHICORP_LATEST: &str = "https://api.releases.hashicorp.com/v1/releases/{}/latest";
 const K8S_STABLE_TXT: &str = "https://dl.k8s.io/release/stable.txt";
 const PYPI_JSON: &str = "https://pypi.org/pypi/{}/json";
 const NPM_LATEST: &str = "https://registry.npmjs.org/{}/latest";
@@ -147,19 +147,9 @@ impl VersionSource {
             }
 
             VersionSource::Hashicorp(p) => {
-                let url = HASHICORP_CHECKPOINT.replace("{}", &p.product);
+                let url = HASHICORP_LATEST.replace("{}", &p.product);
                 let body = http::get(&url).map_err(|_| DotError::VersionFetchFailed)?;
-                #[derive(serde::Deserialize)]
-                struct Resp {
-                    #[serde(default)]
-                    current_version: String,
-                }
-                let r: Resp =
-                    serde_json::from_str(&body).map_err(|_| DotError::VersionParseFailed)?;
-                if r.current_version.is_empty() {
-                    return Err(DotError::VersionNotFound);
-                }
-                Ok(r.current_version)
+                resolve_hashicorp_release(&body)
             }
 
             VersionSource::K8sStableTxt => {
@@ -299,6 +289,22 @@ impl VersionSource {
             }
         }
     }
+}
+
+/// Version from the HashiCorp releases API `/latest` response, which already
+/// leaves out prereleases.
+fn resolve_hashicorp_release(body: &str) -> Result<String, crate::error::DotError> {
+    use crate::error::DotError;
+    #[derive(serde::Deserialize)]
+    struct Release {
+        #[serde(default)]
+        version: String,
+    }
+    let r: Release = serde_json::from_str(body).map_err(|_| DotError::VersionParseFailed)?;
+    if r.version.is_empty() {
+        return Err(DotError::VersionNotFound);
+    }
+    Ok(r.version)
 }
 
 /// Newest released version from a GitLab `/releases` listing (newest first).
@@ -1003,6 +1009,26 @@ mod tests {
         assert_eq!(numeric_key("2.0.0-rc1"), Some(vec![2, 0, 0]));
         assert_eq!(numeric_key("process-daemon-v0.6.1"), None);
         assert_eq!(numeric_key(""), None);
+    }
+
+    #[test]
+    fn hashicorp_release_reads_version() {
+        let body = r#"{"builds":[{"arch":"amd64","os":"linux"}],"is_prerelease":false,
+            "license_class":"oss","name":"terraform","version":"1.17.3"}"#;
+        assert_eq!(resolve_hashicorp_release(body).unwrap(), "1.17.3");
+    }
+
+    #[test]
+    fn hashicorp_release_rejects_missing_version_and_non_json() {
+        use crate::error::DotError;
+        assert!(matches!(
+            resolve_hashicorp_release(r#"{"name":"terraform"}"#),
+            Err(DotError::VersionNotFound)
+        ));
+        assert!(matches!(
+            resolve_hashicorp_release("<html>502 Bad Gateway</html>"),
+            Err(DotError::VersionParseFailed)
+        ));
     }
 
     #[test]
